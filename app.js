@@ -5,19 +5,25 @@
 const E = window.WSEngine;
 const COINS = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'LINK'];
 const STALE_MS = 15000;
+const CANDLE_STALE_MS = 70000;
 const state = {
   sym: COINS.includes(new URLSearchParams(location.search).get('sym')) ? new URLSearchParams(location.search).get('sym') : 'BTC',
   tf: '15m', candles: [], price: null, chg24: null,
   tickers: {}, sparks: {}, book: null, running: false, startedOnce: false,
   paper: E.createPaper(10000), stance: null, logCount: 0,
   gen: 0, lastOkAt: 0, stale: false, prevPrice: null,
+  candlesOkAt: 0, candleStale: false, geom: null,
   waveOn: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 const $ = (id) => document.getElementById(id);
-const fmt = (n, d) => n === null || n === undefined || !isFinite(n) ? '—'
-  : n.toLocaleString('en-US', { minimumFractionDigits: d ?? (Math.abs(n) >= 100 ? 2 : 4), maximumFractionDigits: d ?? (Math.abs(n) >= 100 ? 2 : 4) });
+const fmt = (n, d) => {
+  if (n === null || n === undefined || !isFinite(n)) return '—';
+  const dec = d ?? (Math.abs(n) >= 100 ? 2 : 4);
+  const v = Math.abs(n) < 0.5 * 10 ** -dec ? 0 : n; // never "-0.00"
+  return v.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+};
 const signed = (n, d) => (n > 0 ? '+' : '') + fmt(n, d);
-const cls = (n) => n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
+const cls = (n) => n > 0.004 ? 'up' : n < -0.004 ? 'down' : 'flat';
 const TZ = 'Asia/Taipei';
 const timeTW = (d = new Date()) => d.toLocaleTimeString('zh-TW', { hour12: false, timeZone: TZ });
 const dateTimeTW = (d = new Date()) => d.toLocaleString('zh-TW', { hour12: false, timeZone: TZ });
@@ -47,6 +53,8 @@ async function loadCandles(gen) {
   const rows = await okx('market/candles?instId=' + state.sym + '-USDT&bar=' + state.tf + '&limit=120');
   if (gen !== state.gen) return;
   state.candles = rows.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] })).reverse();
+  state.candlesOkAt = Date.now();
+  setCandleStale(false);
 }
 async function loadTicker(gen) {
   const d = (await okx('market/ticker?instId=' + state.sym + '-USDT'))[0];
@@ -92,7 +100,7 @@ function evaluate(source) {
   $('aiDir').textContent = st.label;
   $('aiDir').className = st.dir > 0 ? 'up' : st.dir < 0 ? 'down' : 'flat';
   $('stanceReason').textContent = st.reason;
-  if (!state.running || !state.price || state.stale) return;
+  if (!state.running || !state.price || state.stale || state.candleStale || !state.candlesOkAt) return;
   const pos = state.paper.pos;
   // A position is only ever valued/closed at its own symbol's price.
   if (pos && pos.sym !== state.sym) return;
@@ -132,7 +140,7 @@ function renderPaper() {
   const p = state.paper.pos;
   $('posLine').innerHTML = p
     ? '持倉 ' + (p.dir > 0 ? '<span class="up">做多</span>' : '<span class="down">做空</span>') + ' ' + p.sym + ' @ ' + fmt(p.entry) +
-      '<br>名義 ' + fmt(p.notional, 0) + ' USDT · 倉位比例 ' + (eq > 0 ? (p.notional / eq * 100).toFixed(1) : '—') + '% · 止損：未設定' +
+      '<br>名義 ' + fmt(p.notional, 0) + ' USDT · 倉位比例 ' + (eq > 0 ? (p.notional / eq * 100).toFixed(1) : '—') + '% · <span class="warn">⚠ 止損未設定 · 風險未封頂</span>' +
       '<br>' + state.paper.trades + ' 筆已平倉'
     : state.running ? '持倉：空倉，等待訊號 · ' + state.paper.trades + ' 筆已平倉'
     : state.startedOnce ? '持倉：已暫停 · 目前空倉 · ' + state.paper.trades + ' 筆已平倉'
@@ -173,7 +181,7 @@ function drawChart() {
   const cv = $('chart'), { ctx, w, h } = fit(cv);
   ctx.clearRect(0, 0, w, h);
   const all = state.candles;
-  if (all.length < 2) return;
+  if (all.length < 2) { $('pricePulse').hidden = true; state.geom = null; updateChartTime(); return; }
   const closes = closedCloses();
   const ema7 = E.ema(closes, 7), ema25 = E.ema(closes, 25);
   $('ema7v').textContent = fmt(ema7[ema7.length - 1]);
@@ -244,6 +252,7 @@ function drawChart() {
     ctx.fillStyle = buy ? '#2ee6a8' : '#ff8fb0';
     ctx.fillText(label, x, y + 12);
   });
+  state.geom = { cs, start, plotW, plotH, hi, lo, h };
   if (state.price) {
     const y = Y(state.price);
     ctx.strokeStyle = state.stale ? 'rgba(133,149,181,.6)' : 'rgba(46,230,168,.55)';
@@ -253,36 +262,34 @@ function drawChart() {
     ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill();
     ctx.fillStyle = state.stale ? '#8595b5' : '#2ee6a8';
     ctx.textAlign = 'center'; ctx.fillText(fmt(state.price), plotW + axisW / 2, y + 4);
-    // Live dot at the latest candle with a 2s expanding ring.
+    // Live dot on canvas; expanding ring is a DOM element (CSS animation),
+    // so the whole chart is not redrawn ~8x/s just for the pulse.
     const dx = X(cs.length - 1);
-    if (!state.stale && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const phase = (Date.now() % 2000) / 2000;
-      ctx.strokeStyle = 'rgba(46,230,168,' + (0.5 * (1 - phase)).toFixed(3) + ')';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(dx, y, 3 + 7 * phase, 0, 7); ctx.stroke();
-    }
     ctx.fillStyle = state.stale ? '#8595b5' : '#2ee6a8';
     ctx.beginPath(); ctx.arc(dx, y, 3, 0, 7); ctx.fill();
-  }
+    const pulse = $('pricePulse');
+    pulse.hidden = state.stale;
+    pulse.style.left = dx + 'px'; pulse.style.top = y + 'px';
+  } else $('pricePulse').hidden = true;
   ctx.fillStyle = '#8595b5'; ctx.textAlign = 'center';
   for (let g = 0; g < 5; g++) {
     const i = Math.floor((cs.length - 1) * g / 4);
     ctx.fillText(new Date(cs[i].t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: TZ }),
       Math.min(Math.max(X(i), 22), plotW - 22), h - 6);
   }
-  $('chartTime').textContent = 'UTC+8 · ' + dateTimeTW();
+  updateChartTime();
 }
 
 /* Volatility wave: amplitude follows the stdev of the last 20 closed
    candle returns; bottom colour follows the current stance. */
 function volatility() {
   const closes = closedCloses().slice(-21);
-  if (closes.length < 3) return 0.5;
+  if (closes.length < 3) return { factor: 0.5, sdPct: null };
   const rets = [];
   for (let i = 1; i < closes.length; i++) rets.push(closes[i] / closes[i - 1] - 1);
   const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
   const sd = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length);
-  return Math.min(1, Math.max(0.15, sd / 0.004));
+  return { factor: Math.min(1, Math.max(0.15, sd / 0.004)), sdPct: sd * 100 };
 }
 let waveT = 0, waveRaf = null;
 function drawWave() {
@@ -300,7 +307,9 @@ function drawWave() {
   grad.addColorStop(0, '#0a1a33'); grad.addColorStop(1, '#060d1d');
   ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
   const dirBias = state.stance ? state.stance.dir : 0;
-  const amp = 3 + volatility() * 11;
+  const vol = volatility();
+  $('waveVol').textContent = '波動率 ' + (vol.sdPct === null ? '—' : vol.sdPct.toFixed(2) + '%');
+  const amp = 2 + vol.factor * 7;
   const cols = 58, rows = 13, crest = [];
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
@@ -387,7 +396,8 @@ async function switchSym(sym) {
   }
   state.sym = sym;
   state.gen++; state.price = null; state.prevPrice = null; state.candles = []; state.book = null;
-  $('chartMsg').hidden = false; $('chartMsg').textContent = '載入 ' + sym + ' K 線中…';
+  state.candlesOkAt = 0; state.candleStale = false; state.geom = null; $('pricePulse').hidden = true;
+  { const m = $('chartMsg'); m.hidden = false; m.className = 'chart-msg'; m.textContent = '載入 ' + sym + ' K 線中…'; }
   renderBand();
   await refresh(true);
   log('切換標的', '主圖切到 ' + sym + '，Miru 重新評估');
@@ -405,20 +415,50 @@ function setStale(stale, errMsg) {
     c.className = 'conn ok';
   }
 }
+function updateChartTime() {
+  // Last SUCCESSFUL update, frozen while disconnected (not wall clock).
+  $('chartTime').textContent = state.lastOkAt
+    ? '最後更新 UTC+8 ' + timeTW(new Date(state.lastOkAt)) : '最後更新 —';
+}
+function setCandleStale(stale) {
+  if (stale && !state.candleStale && state.running)
+    log('停止評估', 'K 線超過 70 秒未更新，暫停紙上交易直到 K 線恢復', 'down');
+  state.candleStale = stale;
+  const m = $('chartMsg');
+  if (stale && state.candles.length) {
+    m.hidden = false; m.className = 'chart-msg banner';
+    m.textContent = '⚠ K 線未更新（最後成功 ' + (state.candlesOkAt ? timeTW(new Date(state.candlesOkAt)) : '—') + '），已停止評估';
+  } else if (!stale && m.className.includes('banner')) {
+    m.hidden = true; m.className = 'chart-msg';
+  }
+}
 async function refresh(full) {
   const gen = state.gen;
+  // Candles and ticker fail independently: a dead candle feed must not be
+  // masked by a healthy ticker (old candles + "live" label = false signal).
+  if (full) {
+    try { await loadCandles(gen); } catch (e) {
+      if (gen === state.gen && !state.candles.length) {
+        const m = $('chartMsg'); m.hidden = false; m.className = 'chart-msg';
+        m.textContent = '抓不到 K 線（' + e.message + '），稍後自動重試';
+      }
+    }
+    if (gen !== state.gen) return;
+    if (!state.candlesOkAt || Date.now() - state.candlesOkAt > CANDLE_STALE_MS) setCandleStale(true);
+  }
   try {
-    if (full) await loadCandles(gen);
     await Promise.all([loadTicker(gen), loadBook(gen)]);
     if (gen !== state.gen) return;
     state.lastOkAt = Date.now();
     setStale(false);
-    $('chartMsg').hidden = true;
+    if (state.candles.length && !state.candleStale) $('chartMsg').hidden = true;
   } catch (e) {
     if (gen !== state.gen) return;
     if (!state.lastOkAt || Date.now() - state.lastOkAt > STALE_MS) setStale(true, e.message);
-    if (!state.candles.length) { $('chartMsg').hidden = false; $('chartMsg').textContent = '抓不到行情（' + e.message + '），稍後自動重試'; }
+    if (!state.candles.length) { const m = $('chartMsg'); m.hidden = false; m.className = 'chart-msg'; m.textContent = '抓不到行情（' + e.message + '），稍後自動重試'; }
   }
+  // One shared price state: head, chart label and selected ticker all read
+  // state.price in this same synchronous render, so they cannot diverge.
   renderHead(); renderBook(); drawChart(); renderPaper();
 }
 
@@ -460,7 +500,13 @@ $('tfGroup').addEventListener('click', async (e) => {
   const tf = e.target.dataset && e.target.dataset.tf;
   if (!tf || tf === state.tf) return;
   state.tf = tf; state.gen++;
+  // Never label old-timeframe candles as the new timeframe.
+  state.candles = []; state.candlesOkAt = 0; state.candleStale = false; state.geom = null;
+  $('pricePulse').hidden = true;
+  $('ema7v').textContent = '—'; $('ema25v').textContent = '—'; $('rsiV').textContent = 'RSI —';
+  { const m = $('chartMsg'); m.hidden = false; m.className = 'chart-msg'; m.textContent = '載入 ' + tf + ' K 線中…'; }
   $('tfGroup').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
+  drawChart();
   await refresh(true); evaluate('tf');
 });
 document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
@@ -470,6 +516,32 @@ document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', (
 }));
 window.addEventListener('resize', () => { drawChart(); renderBand(); renderPaper(); });
 
+/* ---------- crosshair (DOM overlay, no canvas redraw) ---------- */
+(() => {
+  const wrap = $('chartWrap');
+  const hide = () => { for (const id of ['crossV', 'crossH', 'crossPrice', 'crossOhlc']) $(id).hidden = true; };
+  wrap.addEventListener('pointermove', (e) => {
+    const g = state.geom;
+    if (!g || !g.cs.length) return hide();
+    const r = wrap.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || x > g.plotW || y < 0 || y > g.h - 22) return hide();
+    const i = Math.min(g.cs.length - 1, Math.max(0, Math.floor(x / g.plotW * g.cs.length)));
+    const c = g.cs[i];
+    const cx = (i + 0.5) / g.cs.length * g.plotW;
+    const price = g.hi - (y - 18) / (g.plotH - 18) * (g.hi - g.lo);
+    $('crossV').hidden = false; $('crossV').style.left = cx + 'px';
+    $('crossH').hidden = false; $('crossH').style.top = y + 'px';
+    const cp = $('crossPrice'); cp.hidden = false; cp.style.top = y + 'px'; cp.textContent = fmt(price);
+    const chg = (c.c / c.o - 1) * 100;
+    const oh = $('crossOhlc'); oh.hidden = false;
+    oh.innerHTML = new Date(c.t).toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ }) +
+      '　開 ' + fmt(c.o) + ' 高 ' + fmt(c.h) + ' 低 ' + fmt(c.l) + ' 收 ' + fmt(c.c) +
+      ' <span class="' + cls(chg) + '">' + signed(chg, 2) + '%</span>';
+  });
+  wrap.addEventListener('pointerleave', hide);
+})();
+
 /* ---------- boot + loops ---------- */
 setInterval(() => { $('clock').textContent = timeTW(); }, 1000);
 // Independent 1s watchdog: stale detection must not depend on fetch settling.
@@ -477,12 +549,9 @@ setInterval(() => {
   if (state.lastOkAt && Date.now() - state.lastOkAt > STALE_MS && !state.stale) {
     setStale(true); renderHead(); drawChart(); renderPaper();
   }
+  if (state.candlesOkAt && Date.now() - state.candlesOkAt > CANDLE_STALE_MS && !state.candleStale)
+    setCandleStale(true);
 }, 1000);
-// Keep the live-price pulse ring animating between data refreshes.
-setInterval(() => {
-  if (!document.hidden && !$('view-terminal').hidden && state.candles.length > 1 &&
-      !window.matchMedia('(prefers-reduced-motion: reduce)').matches) drawChart();
-}, 120);
 (async () => {
   renderBand();
   await refresh(true);

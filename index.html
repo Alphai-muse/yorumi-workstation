@@ -35,8 +35,8 @@
         </div>
       </div>
     </div>
-    <div class="chart-wrap"><canvas id="chart"></canvas><div id="chartMsg" class="chart-msg">載入 K 線中…</div></div>
-    <div class="chart-foot"><span id="dataSrc">數據：OKX 公開行情</span><span id="chartTime"></span></div>
+    <div class="chart-wrap" id="chartWrap"><canvas id="chart"></canvas><div id="pricePulse" class="price-pulse" hidden></div><div id="crossV" class="cross-line v" hidden></div><div id="crossH" class="cross-line h" hidden></div><div id="crossPrice" class="cross-price" hidden></div><div id="crossOhlc" class="cross-ohlc" hidden></div><div id="chartMsg" class="chart-msg">載入 K 線中…</div></div>
+    <div class="chart-foot"><span id="dataSrc">數據：OKX 公開行情</span><span>僅紙上模擬，非投資建議</span><span id="chartTime">最後更新 —</span></div>
   </section>
 
   <aside class="card ai-card">
@@ -59,7 +59,7 @@
       <div><div class="dim">淨變動</div><div class="break-v" id="brNet">0.00</div></div>
     </div>
     <div class="pos-line" id="posLine">未啟動 — 按上方按鈕開始紙上運作</div>
-    <div class="wave-wrap"><canvas id="wave"></canvas></div>
+    <div class="wave-wrap"><canvas id="wave"></canvas><span class="wave-vol" id="waveVol">波動率 —</span><span class="wave-legend">振幅＝近 20 根波動率 · 底色＝立場</span></div>
     <div class="book-block">
       <div class="dim">十檔掛單量（OKX 即時）</div>
       <div class="book-bar"><div id="bidBar" class="bid-bar"></div><div id="askBar" class="ask-bar"></div></div>
@@ -67,7 +67,6 @@
     </div>
     <div class="log-head">決策日誌</div>
     <ol id="log" class="log" aria-live="polite"></ol>
-    <p class="disclaimer">僅紙上模擬交易，不連接任何實盤帳戶、不下真實訂單；Miru 為本地規則引擎（EMA/RSI），不是真 AI 模型。過去表現不代表未來，不保證獲利，非投資建議。</p>
   </aside>
 
   <section class="ticker-band" id="tickerBand" aria-label="即時行情"></section>
@@ -89,6 +88,7 @@
       <li><b>部位</b>：紙上資金 10,000 USDT，每次用 20% 名義部位，方向翻轉或 RSI 極端時平倉；手續費以 0.05%/邊估算，單獨列示。</li>
       <li><b>節奏</b>：每 5 秒評估一次，決策即時寫入日誌；行情每 5 秒更新、K 線每 30 秒更新。行情超過 15 秒未更新時停止評估與紙上交易。</li>
       <li><b>誠實邊界</b>：本地規則引擎，不是真 AI 模型；只做紙上模擬，不實盤、不保證獲利。抓不到行情時畫面會明示並停止評估。</li>
+      <li><b>免責聲明</b>：僅紙上模擬交易，不連接任何實盤帳戶、不下真實訂單；Miru 為本地規則引擎（EMA/RSI），不是真 AI 模型。過去表現不代表未來，不保證獲利，非投資建議。紙上部位未設定止損，風險未封頂。</li>
     </ul>
   </section>
 </main>
