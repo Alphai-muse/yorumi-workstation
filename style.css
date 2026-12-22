@@ -344,3 +344,27 @@ body{font-family:"Inter","Segoe UI Variable Text","Segoe UI","PingFang TC","Micr
   .tick{flex-basis:154px}
 }
 @media (prefers-reduced-motion:reduce){.run-btn::after{display:none}.ghost-btn:hover{transform:none}}
+
+/* ===== P0 fix: right-panel log truncation + de-weighting (GPT 92.2) ===== */
+/* Panel is a true vertical flex column: fixed blocks keep size, the log
+   takes exactly the leftover height and scrolls on its own, so the first
+   entry is never clipped by the card edge. */
+.ai-card{padding:16px;gap:10px}
+.ai-card>*{flex:none;min-width:0}
+.fund-row,.pnl-break,.pos-line{padding-left:12px;padding-right:12px}
+.pos-line{padding-top:8px;padding-bottom:8px}
+.pnl-big{font-size:46px}
+.wave-block{display:flex;flex-direction:column;gap:5px}
+.wave-wrap{height:56px}
+.wave-meta{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:0 2px}
+.wave-vol{position:static;font-size:12px;color:#a9bad6;text-shadow:none}
+.wave-legend{position:static;font-size:11px;color:var(--dim);text-shadow:none;white-space:nowrap}
+.log-head{margin-bottom:-4px}
+@media (min-width:861px){
+  .ai-card{overflow:hidden;min-height:0}
+  .ai-card>.log{flex:1 1 0;min-height:0;max-height:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+}
+/* ticker change: plain coloured text, no competing capsule */
+.tick-chg{display:block;margin-top:2px;padding:0;border-radius:0;background:none;font-weight:600;letter-spacing:.02em}
+.tick-chg.up,.tick-chg.down{background:none}
+@media (max-height:800px){.wave-block{display:none!important}}

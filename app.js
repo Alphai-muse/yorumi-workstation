@@ -216,13 +216,13 @@ function drawChart() {
   ctx.font = '11px system-ui'; ctx.textAlign = 'left';
   for (let g = 0; g <= 6; g++) {
     const v = lo + (hi - lo) * g / 6, y = Y(v);
-    ctx.strokeStyle = g % 3 === 0 ? 'rgba(110,145,200,.16)' : 'rgba(110,145,200,.07)';
+    ctx.strokeStyle = g % 3 === 0 ? 'rgba(110,145,200,.10)' : 'rgba(110,145,200,.038)';
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke();
     if (g % 2 === 0) { ctx.fillStyle = '#8fa1c0'; ctx.fillText(fmt(v), plotW + 9, y + 3.5); }
   }
   for (let g = 0; g <= 6; g++) {
     const x = plotW * g / 6;
-    ctx.strokeStyle = 'rgba(110,145,200,.055)';
+    ctx.strokeStyle = 'rgba(110,145,200,.028)';
     ctx.beginPath(); ctx.moveTo(x, 10); ctx.lineTo(x, plotH); ctx.stroke();
   }
   // volume, kept quiet so price stays the subject
