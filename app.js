@@ -148,7 +148,11 @@ function renderPaper() {
   // Equity curve needs enough points to mean anything; flat line otherwise.
   const hist = state.paper.equityHist;
   if (hist.length >= 10) drawSpark($('equitySpark'), hist, pnl >= 0 ? '#2ee6a8' : '#ff5c8a', true);
-  else { const { ctx, w, h } = fit($('equitySpark')); ctx.clearRect(0, 0, w, h); }
+  else { const { ctx, w, h } = fit($('equitySpark')); ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(120,160,220,.35)'; ctx.setLineDash([3, 4]); ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(4, h / 2); ctx.lineTo(w - 4, h / 2); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#5f7194'; ctx.font = '10px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('權益曲線累積中', w / 2, h / 2 - 6); }
 }
 
 /* ---------- canvases ---------- */
@@ -172,8 +176,14 @@ function drawSpark(cv, data, color, fill) {
     ctx.lineTo(X(data.length - 1), h); ctx.lineTo(X(0), h); ctx.closePath();
     ctx.fillStyle = color + '2e'; ctx.fill();
   }
-  ctx.beginPath(); data.forEach((v, i) => i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)));
-  ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(X(0), Y(data[0]));
+  for (let i = 1; i < data.length - 1; i++) {
+    const mx = (X(i) + X(i + 1)) / 2, my = (Y(data[i]) + Y(data[i + 1])) / 2;
+    ctx.quadraticCurveTo(X(i), Y(data[i]), mx, my);
+  }
+  ctx.lineTo(X(data.length - 1), Y(data[data.length - 1]));
+  ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.shadowColor = color; ctx.shadowBlur = 5; ctx.stroke(); ctx.shadowBlur = 0;
   ctx.fillStyle = '#eaf6ff'; ctx.beginPath();
   ctx.arc(X(data.length - 1), Y(data[data.length - 1]), 2.2, 0, 7); ctx.fill();
 }
@@ -203,37 +213,46 @@ function drawChart() {
   const X = (i) => (i + 0.5) / cs.length * plotW;
   const Y = (v) => 18 + (hi - v) / (hi - lo) * (plotH - 18);
   const bw = Math.max(1.5, plotW / cs.length * 0.62);
-  ctx.font = '12px system-ui'; ctx.textAlign = 'left';
-  for (let g = 0; g <= 4; g++) {
-    const v = lo + (hi - lo) * g / 4, y = Y(v);
-    ctx.strokeStyle = 'rgba(90,110,150,.14)'; ctx.setLineDash([2, 4]);
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = '#8595b5'; ctx.fillText(fmt(v), plotW + 8, y + 4);
+  ctx.font = '11px system-ui'; ctx.textAlign = 'left';
+  for (let g = 0; g <= 6; g++) {
+    const v = lo + (hi - lo) * g / 6, y = Y(v);
+    ctx.strokeStyle = g % 3 === 0 ? 'rgba(110,145,200,.16)' : 'rgba(110,145,200,.07)';
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke();
+    if (g % 2 === 0) { ctx.fillStyle = '#8fa1c0'; ctx.fillText(fmt(v), plotW + 9, y + 3.5); }
+  }
+  for (let g = 0; g <= 6; g++) {
+    const x = plotW * g / 6;
+    ctx.strokeStyle = 'rgba(110,145,200,.055)';
+    ctx.beginPath(); ctx.moveTo(x, 10); ctx.lineTo(x, plotH); ctx.stroke();
   }
   // volume, kept quiet so price stays the subject
   cs.forEach((c, i) => {
-    ctx.fillStyle = c.c >= c.o ? 'rgba(46,230,168,.28)' : 'rgba(255,92,138,.28)';
+    ctx.fillStyle = c.c >= c.o ? 'rgba(46,230,168,.30)' : 'rgba(255,92,138,.30)';
     const vh = vmax ? c.v / vmax * volH : 0;
     ctx.fillRect(X(i) - bw / 2, h - 22 - vh, bw, vh);
   });
   ctx.strokeStyle = 'rgba(90,110,150,.25)';
   ctx.beginPath(); ctx.moveTo(0, h - 22 - volH); ctx.lineTo(plotW, h - 22 - volH); ctx.stroke();
   cs.forEach((c, i) => {
-    const col = c.c >= c.o ? '#2ee6a8' : '#ff5c8a';
-    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+    const up = c.c >= c.o, col = up ? '#2ee6a8' : '#ff5c8a';
+    ctx.strokeStyle = up ? 'rgba(46,230,168,.75)' : 'rgba(255,92,138,.75)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(X(i), Y(c.h)); ctx.lineTo(X(i), Y(c.l)); ctx.stroke();
     const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c));
-    ctx.fillRect(X(i) - bw / 2, y1, bw, Math.max(1, y2 - y1));
+    const grad = ctx.createLinearGradient(0, y1, 0, Math.max(y2, y1 + 1));
+    grad.addColorStop(0, up ? '#4ff0bc' : '#ff7aa5'); grad.addColorStop(1, up ? '#17b98a' : '#e63e72');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.roundRect(X(i) - bw / 2, y1, bw, Math.max(1.2, y2 - y1), Math.min(1.6, bw / 3)); ctx.fill();
   });
   // EMA lines match the strategy exactly (closed candles).
   const line = (arr, col) => {
-    ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; let started = false;
+    ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.shadowColor = col; ctx.shadowBlur = 6; let started = false;
     arr.forEach((v, i) => {
       const vi = i - start;
       if (vi < 0 || vi >= cs.length) return;
       started ? ctx.lineTo(X(vi), Y(v)) : ctx.moveTo(X(vi), Y(v)); started = true;
     });
-    ctx.stroke();
+    ctx.stroke(); ctx.shadowBlur = 0;
   };
   line(ema7, '#f5c542'); line(ema25, '#b18cff');
   // Latest 3 EMA-cross markers, small triangles with labels.
@@ -258,8 +277,10 @@ function drawChart() {
     ctx.strokeStyle = state.stale ? 'rgba(133,149,181,.6)' : 'rgba(46,230,168,.55)';
     ctx.setLineDash([5, 4]);
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = state.stale ? '#232c42' : '#123b2e';
-    ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill();
+    ctx.fillStyle = state.stale ? '#232c42' : '#0e3d2d';
+    ctx.strokeStyle = state.stale ? 'rgba(133,149,181,.5)' : 'rgba(46,230,168,.65)'; ctx.lineWidth = 1;
+    ctx.shadowColor = state.stale ? 'transparent' : 'rgba(46,230,168,.5)'; ctx.shadowBlur = state.stale ? 0 : 8;
+    ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 6); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0;
     ctx.fillStyle = state.stale ? '#8595b5' : '#2ee6a8';
     ctx.textAlign = 'center'; ctx.fillText(fmt(state.price), plotW + axisW / 2, y + 4);
     // Live dot on canvas; expanding ring is a DOM element (CSS animation),
