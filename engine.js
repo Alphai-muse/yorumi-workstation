@@ -68,13 +68,15 @@
     return paper.pos.qty * (price - paper.pos.entry) * paper.pos.dir;
   }
   function equityNow(paper, price) { return paper.cash + unrealized(paper, price); }
-  function open(paper, dir, price, fraction) {
+  // Position records its symbol: a position must never be revalued or
+  // closed at another symbol's price after a symbol switch.
+  function open(paper, dir, price, fraction, sym) {
     if (paper.pos || !price || !dir) return null;
     const notional = paper.cash * (fraction || 0.2);
     const fee = notional * FEE;
     paper.cash -= fee;
     paper.fees += fee;
-    paper.pos = { dir: dir, entry: price, qty: notional / price, notional: notional, feeIn: fee };
+    paper.pos = { dir: dir, sym: sym || null, entry: price, qty: notional / price, notional: notional, feeIn: fee };
     return paper.pos;
   }
   function close(paper, price) {
@@ -85,7 +87,9 @@
     const net = gross - fee;
     paper.cash += net;
     paper.fees += fee;
-    paper.realized += net - p.feeIn;
+    // realized is GROSS profit so the identity holds exactly:
+    // realized + unrealized - fees = equity - initial (fees counted once).
+    paper.realized += gross;
     paper.trades++;
     paper.pos = null;
     return { gross: gross, fee: fee + p.feeIn, net: net - p.feeIn };

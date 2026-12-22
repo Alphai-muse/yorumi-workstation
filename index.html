@@ -40,9 +40,12 @@
   </section>
 
   <aside class="card ai-card">
-    <div class="section-head">狀態與盈虧</div>
     <div class="ai-head"><span class="ai-title">Miru <span id="aiDir">觀望</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波動圖：開</button></div>
     <div class="stance-reason" id="stanceReason">等待數據</div>
+    <div class="ai-actions">
+      <button id="runBtn" class="run-btn">▶ 啟動紙上運作</button>
+      <button id="resetBtn" class="ghost-btn big">重置</button>
+    </div>
     <div class="pnl-row"><span id="pnlLabel" class="pnl-label">淨值變動</span><span id="pnlBig" class="pnl-big idle">尚未啟動</span><span class="unit" id="pnlUnit" hidden>USDT</span><span id="pnlPct" class="pnl-pct flat" hidden>0.00%</span></div>
     <div class="fund-row">
       <div><div class="dim">初始資金</div><div class="fund-v" id="fundInit">10,000</div></div>
@@ -50,28 +53,17 @@
       <div class="fund-right"><div class="dim">當前資金</div><div class="fund-v" id="fundNow">10,000.00</div></div>
     </div>
     <div class="pnl-break">
-      <div><div class="dim">已實現</div><div class="break-v" id="brRealized">0.00</div></div>
+      <div><div class="dim">已實現毛利</div><div class="break-v" id="brRealized">0.00</div></div>
       <div><div class="dim">未實現</div><div class="break-v" id="brUnrealized">0.00</div></div>
       <div><div class="dim">手續費</div><div class="break-v" id="brFees">0.00</div></div>
       <div><div class="dim">淨變動</div><div class="break-v" id="brNet">0.00</div></div>
     </div>
-
-    <div class="section-head">持倉與風險</div>
-    <div class="pos-line" id="posLine">未啟動 — 按下方按鈕開始紙上運作</div>
-
-    <div class="section-head">市場判斷</div>
-    <div class="wave-wrap"><canvas id="wave"></canvas><div id="waveTag" class="wave-tag" hidden></div></div>
-    <div class="wave-cap dim">波動圖：振幅對應近 20 根已收盤 K 線的波動率，底部顏色對應 Miru 立場</div>
+    <div class="pos-line" id="posLine">未啟動 — 按上方按鈕開始紙上運作</div>
+    <div class="wave-wrap"><canvas id="wave"></canvas></div>
     <div class="book-block">
       <div class="dim">十檔掛單量（OKX 即時）</div>
       <div class="book-bar"><div id="bidBar" class="bid-bar"></div><div id="askBar" class="ask-bar"></div></div>
       <div class="book-nums"><span id="bidPct" class="up">買盤 —</span><span id="askPct" class="down">賣盤 —</span></div>
-    </div>
-
-    <div class="section-head">日誌與控制</div>
-    <div class="ai-actions">
-      <button id="runBtn" class="run-btn">▶ 啟動紙上運作</button>
-      <button id="resetBtn" class="ghost-btn big">重置</button>
     </div>
     <div class="log-head">決策日誌</div>
     <ol id="log" class="log" aria-live="polite"></ol>

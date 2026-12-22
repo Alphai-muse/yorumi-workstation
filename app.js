@@ -33,7 +33,9 @@ function iconSvg(sym, size) {
 /* ---------- data (OKX public REST, no key, fixed endpoint) ---------- */
 const API_BASE = 'https://www.okx.com/api/v5/';
 async function okx(path) {
-  const r = await fetch(API_BASE + path);
+  // Hard 8s timeout: a hung request must fail, not freeze the stale check.
+  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined;
+  const r = await fetch(API_BASE + path, { signal });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = await r.json();
   if (j.code !== '0') throw new Error(j.msg || 'OKX error');
@@ -92,12 +94,14 @@ function evaluate(source) {
   $('stanceReason').textContent = st.reason;
   if (!state.running || !state.price || state.stale) return;
   const pos = state.paper.pos;
+  // A position is only ever valued/closed at its own symbol's price.
+  if (pos && pos.sym !== state.sym) return;
   if (pos && st.dir !== pos.dir) {
     const r = E.close(state.paper, state.price);
-    log('平倉', state.sym + ' @ ' + fmt(state.price) + '，本筆淨盈虧 <b class="' + cls(r.net) + '">' + signed(r.net, 2) + ' USDT</b>（含估算手續費 ' + fmt(r.fee, 2) + '）— ' + st.reason, cls(r.net));
+    log('平倉', pos.sym + ' @ ' + fmt(state.price) + '，本筆淨盈虧 <b class="' + cls(r.net) + '">' + signed(r.net, 2) + ' USDT</b>（含估算手續費 ' + fmt(r.fee, 2) + '）— ' + st.reason, cls(r.net));
   }
   if (!state.paper.pos && st.dir !== 0) {
-    const p = E.open(state.paper, st.dir, state.price, 0.2);
+    const p = E.open(state.paper, st.dir, state.price, 0.2, state.sym);
     log(st.dir > 0 ? '紙上做多' : '紙上做空', state.sym + ' @ ' + fmt(state.price) + '，名義部位 ' + fmt(p.notional, 0) + ' USDT — ' + st.reason, st.dir > 0 ? 'up' : 'down');
   } else if (!state.paper.pos && st.dir === 0 && source === 'tick' && state.logCount % 6 === 0) {
     log('觀望', st.reason);
@@ -105,7 +109,9 @@ function evaluate(source) {
   renderPaper();
 }
 function renderPaper() {
-  const eq = E.equity(state.paper, state.price);
+  const pos0 = state.paper.pos;
+  const posPrice = pos0 && pos0.sym === state.sym ? state.price : null;
+  const eq = E.equity(state.paper, posPrice);
   const pnl = eq - state.paper.initial;
   const pct = pnl / state.paper.initial * 100;
   const idle = !state.startedOnce && !state.paper.pos && state.paper.trades === 0;
@@ -117,7 +123,7 @@ function renderPaper() {
   $('pnlPct').className = 'pnl-pct ' + cls(pnl);
   $('fundNow').textContent = fmt(eq, 2);
   $('fundNow').className = 'fund-v ' + cls(pnl);
-  const un = E.unrealized(state.paper, state.price);
+  const un = E.unrealized(state.paper, posPrice);
   const setBreak = (id, v) => { const el = $(id); el.textContent = signed(v, 2); el.className = 'break-v ' + cls(v); };
   setBreak('brRealized', state.paper.realized);
   setBreak('brUnrealized', un);
@@ -125,11 +131,12 @@ function renderPaper() {
   setBreak('brNet', pnl);
   const p = state.paper.pos;
   $('posLine').innerHTML = p
-    ? (p.dir > 0 ? '<span class="up">做多 LONG</span>' : '<span class="down">做空 SHORT</span>') + ' ' + state.sym + ' @ ' + fmt(p.entry) +
-      ' · 名義 ' + fmt(p.notional, 0) + ' USDT · ' + state.paper.trades + ' 筆已平倉'
-    : state.running ? '運作中 · 目前空倉，等待訊號 · ' + state.paper.trades + ' 筆已平倉'
-    : state.startedOnce ? '已暫停 · 目前空倉 · ' + state.paper.trades + ' 筆已平倉'
-    : '未啟動 — 按下方按鈕開始紙上運作';
+    ? '持倉 ' + (p.dir > 0 ? '<span class="up">做多</span>' : '<span class="down">做空</span>') + ' ' + p.sym + ' @ ' + fmt(p.entry) +
+      '<br>名義 ' + fmt(p.notional, 0) + ' USDT · 倉位比例 ' + (eq > 0 ? (p.notional / eq * 100).toFixed(1) : '—') + '% · 止損：未設定' +
+      '<br>' + state.paper.trades + ' 筆已平倉'
+    : state.running ? '持倉：空倉，等待訊號 · ' + state.paper.trades + ' 筆已平倉'
+    : state.startedOnce ? '持倉：已暫停 · 目前空倉 · ' + state.paper.trades + ' 筆已平倉'
+    : '持倉：未啟動 — 按上方按鈕開始紙上運作';
   // Equity curve needs enough points to mean anything; flat line otherwise.
   const hist = state.paper.equityHist;
   if (hist.length >= 10) drawSpark($('equitySpark'), hist, pnl >= 0 ? '#2ee6a8' : '#ff5c8a', true);
@@ -176,9 +183,14 @@ function drawChart() {
   // Narrow screens show the latest 60 candles so each candle stays readable.
   const start = w < 640 ? Math.max(0, all.length - 60) : 0;
   const cs = all.slice(start);
-  const axisW = 64, volH = h * 0.12, plotH = h - volH - 22, plotW = w - axisW;
+  const axisW = 76, volH = h * 0.12, plotH = h - volH - 22, plotW = w - axisW;
   let hi = -Infinity, lo = Infinity, vmax = 0;
   cs.forEach(c => { hi = Math.max(hi, c.h); lo = Math.min(lo, c.l); vmax = Math.max(vmax, c.v); });
+  // EMA values (and live price) must stay inside the plot, esp. on mobile.
+  for (let i = start; i < closes.length; i++) {
+    hi = Math.max(hi, ema7[i], ema25[i]); lo = Math.min(lo, ema7[i], ema25[i]);
+  }
+  if (state.price) { hi = Math.max(hi, state.price); lo = Math.min(lo, state.price); }
   const pad = (hi - lo) * 0.1; hi += pad; lo -= pad;
   const X = (i) => (i + 0.5) / cs.length * plotW;
   const Y = (v) => 18 + (hi - v) / (hi - lo) * (plotH - 18);
@@ -241,6 +253,16 @@ function drawChart() {
     ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill();
     ctx.fillStyle = state.stale ? '#8595b5' : '#2ee6a8';
     ctx.textAlign = 'center'; ctx.fillText(fmt(state.price), plotW + axisW / 2, y + 4);
+    // Live dot at the latest candle with a 2s expanding ring.
+    const dx = X(cs.length - 1);
+    if (!state.stale && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const phase = (Date.now() % 2000) / 2000;
+      ctx.strokeStyle = 'rgba(46,230,168,' + (0.5 * (1 - phase)).toFixed(3) + ')';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(dx, y, 3 + 7 * phase, 0, 7); ctx.stroke();
+    }
+    ctx.fillStyle = state.stale ? '#8595b5' : '#2ee6a8';
+    ctx.beginPath(); ctx.arc(dx, y, 3, 0, 7); ctx.fill();
   }
   ctx.fillStyle = '#8595b5'; ctx.textAlign = 'center';
   for (let g = 0; g < 5; g++) {
@@ -313,12 +335,12 @@ function renderHead() {
     bp.classList.remove('flash-up', 'flash-down');
     void bp.offsetWidth;
     bp.classList.add(state.price > state.prevPrice ? 'flash-up' : 'flash-down');
+    clearTimeout(state.flashTimer);
+    state.flashTimer = setTimeout(() => bp.classList.remove('flash-up', 'flash-down'), 300);
   }
   if (state.price) state.prevPrice = state.price;
   $('chg24').textContent = state.chg24 === null ? '—' : (state.chg24 > 0 ? '▲ ' : state.chg24 < 0 ? '▼ ' : '') + signed(state.chg24, 2) + '%';
   $('chg24').className = 'chg ' + cls(state.chg24 || 0);
-  const tag = $('waveTag');
-  if (state.price) { tag.hidden = false; tag.textContent = state.sym + ' ' + fmt(state.price) + ' USDT · 更新 ' + timeTW(); }
   // Selected ticker card mirrors the main price exactly (same source, same tick).
   const sel = document.querySelector('.tick.selected');
   if (sel && state.price) {
@@ -353,9 +375,15 @@ function renderBand() {
 }
 async function switchSym(sym) {
   if (sym === state.sym) return;
-  if (state.paper.pos && state.price && !state.stale) {
+  const pos = state.paper.pos;
+  if (pos && (state.stale || !state.price || pos.sym !== state.sym)) {
+    // Never carry a position into another symbol at a stale/absent price.
+    log('無法切換', '持有 ' + pos.sym + ' 紙上部位且行情逾時或未載入，先等數據恢復再切換到 ' + sym, 'down');
+    return;
+  }
+  if (pos) {
     const r = E.close(state.paper, state.price);
-    log('平倉', '切換標的前平倉 ' + state.sym + '，淨盈虧 ' + signed(r.net, 2) + ' USDT', cls(r.net));
+    log('平倉', '切換標的前平倉 ' + pos.sym + '，淨盈虧 ' + signed(r.net, 2) + ' USDT', cls(r.net));
   }
   state.sym = sym;
   state.gen++; state.price = null; state.prevPrice = null; state.candles = []; state.book = null;
@@ -444,6 +472,17 @@ window.addEventListener('resize', () => { drawChart(); renderBand(); renderPaper
 
 /* ---------- boot + loops ---------- */
 setInterval(() => { $('clock').textContent = timeTW(); }, 1000);
+// Independent 1s watchdog: stale detection must not depend on fetch settling.
+setInterval(() => {
+  if (state.lastOkAt && Date.now() - state.lastOkAt > STALE_MS && !state.stale) {
+    setStale(true); renderHead(); drawChart(); renderPaper();
+  }
+}, 1000);
+// Keep the live-price pulse ring animating between data refreshes.
+setInterval(() => {
+  if (!document.hidden && !$('view-terminal').hidden && state.candles.length > 1 &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches) drawChart();
+}, 120);
 (async () => {
   renderBand();
   await refresh(true);
