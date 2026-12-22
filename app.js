@@ -1,13 +1,16 @@
 'use strict';
 /* Yorumi workstation: live public market data (OKX), local rule engine,
-   paper trading only. No real orders, no account connection. */
+   paper trading only. No real orders, no account connection.
+   Decisions use closed candles only; stale data (>15s) halts evaluation. */
 const E = window.WSEngine;
 const COINS = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'LINK'];
+const STALE_MS = 15000;
 const state = {
   sym: COINS.includes(new URLSearchParams(location.search).get('sym')) ? new URLSearchParams(location.search).get('sym') : 'BTC',
   tf: '15m', candles: [], price: null, chg24: null,
-  tickers: {}, sparks: {}, book: null, running: false,
-  paper: E.createPaper(10000), stance: null, lastDir: 0, logCount: 0,
+  tickers: {}, sparks: {}, book: null, running: false, startedOnce: false,
+  paper: E.createPaper(10000), stance: null, logCount: 0,
+  gen: 0, lastOkAt: 0, stale: false, prevPrice: null,
   waveOn: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 const $ = (id) => document.getElementById(id);
@@ -18,6 +21,8 @@ const cls = (n) => n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
 const TZ = 'Asia/Taipei';
 const timeTW = (d = new Date()) => d.toLocaleTimeString('zh-TW', { hour12: false, timeZone: TZ });
 const dateTimeTW = (d = new Date()) => d.toLocaleString('zh-TW', { hour12: false, timeZone: TZ });
+// Closed candles only: the last candle is still forming and must not drive signals.
+const closedCloses = () => state.candles.slice(0, -1).map(c => c.c);
 
 function iconSvg(sym, size) {
   const m = (window.COIN_ICONS || {})[sym];
@@ -25,8 +30,8 @@ function iconSvg(sym, size) {
   return '<svg viewBox="0 0 24 24" width="' + size + '" height="' + size + '" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#141d31"/><path fill="' + m.c + '" transform="translate(3.6 3.6) scale(0.7)" d="' + m.p + '"/></svg>';
 }
 
-/* ---------- data (OKX public REST, no key) ---------- */
-const API_BASE = new URLSearchParams(location.search).get('api') || 'https://www.okx.com/api/v5/';
+/* ---------- data (OKX public REST, no key, fixed endpoint) ---------- */
+const API_BASE = 'https://www.okx.com/api/v5/';
 async function okx(path) {
   const r = await fetch(API_BASE + path);
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -34,17 +39,22 @@ async function okx(path) {
   if (j.code !== '0') throw new Error(j.msg || 'OKX error');
   return j.data;
 }
-async function loadCandles() {
+// Each loader captures the current generation; responses that arrive after a
+// symbol/timeframe switch are discarded instead of overwriting fresh state.
+async function loadCandles(gen) {
   const rows = await okx('market/candles?instId=' + state.sym + '-USDT&bar=' + state.tf + '&limit=120');
+  if (gen !== state.gen) return;
   state.candles = rows.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] })).reverse();
 }
-async function loadTicker() {
+async function loadTicker(gen) {
   const d = (await okx('market/ticker?instId=' + state.sym + '-USDT'))[0];
+  if (gen !== state.gen) return;
   state.price = +d.last;
   state.chg24 = (+d.last / +d.open24h - 1) * 100;
 }
-async function loadBook() {
+async function loadBook(gen) {
   const d = (await okx('market/books?instId=' + state.sym + '-USDT&sz=10'))[0];
+  if (gen !== state.gen) return;
   const sum = (a) => a.reduce((s, x) => s + +x[1], 0);
   const bid = sum(d.bids), ask = sum(d.asks);
   state.book = { bidPct: bid / (bid + ask) * 100, askPct: ask / (bid + ask) * 100 };
@@ -62,8 +72,7 @@ async function loadBand() {
 
 /* ---------- decision log ---------- */
 function log(act, text, tone) {
-  const time = timeTW();
-  const html = '<time>' + time + '</time><span class="act ' + (tone || '') + '">' + act + '</span> ' + text;
+  const html = '<time>' + timeTW() + '</time><span class="act ' + (tone || '') + '">' + act + '</span> ' + text;
   for (const id of ['log', 'signalList']) {
     const li = document.createElement('li');
     li.innerHTML = html;
@@ -74,17 +83,14 @@ function log(act, text, tone) {
   state.logCount++;
 }
 
-/* ---------- paper operation: the visible "AI running" ---------- */
+/* ---------- paper operation ---------- */
 function evaluate(source) {
-  const closes = state.candles.map(c => c.c);
-  if (state.price) closes[closes.length - 1] = state.price;
-  const st = E.stance(closes);
+  const st = E.stance(closedCloses());
   state.stance = st;
-  $('stanceLine').innerHTML = 'Miru 立場：<span class="' + (st.dir > 0 ? 'up' : st.dir < 0 ? 'down' : 'flat') + '">' + st.label + '</span>';
-  $('stanceSub').textContent = st.reason;
   $('aiDir').textContent = st.label;
   $('aiDir').className = st.dir > 0 ? 'up' : st.dir < 0 ? 'down' : 'flat';
-  if (!state.running || !state.price) return;
+  $('stanceReason').textContent = st.reason;
+  if (!state.running || !state.price || state.stale) return;
   const pos = state.paper.pos;
   if (pos && st.dir !== pos.dir) {
     const r = E.close(state.paper, state.price);
@@ -102,138 +108,168 @@ function renderPaper() {
   const eq = E.equity(state.paper, state.price);
   const pnl = eq - state.paper.initial;
   const pct = pnl / state.paper.initial * 100;
-  $('pnlLabel').textContent = pnl > 0 ? '淨賺' : pnl < 0 ? '淨虧' : '紙上盈虧';
-  $('pnlLabel').className = 'pnl-label ' + cls(pnl);
-  $('pnlBig').textContent = signed(pnl, 2);
-  $('pnlBig').className = 'pnl-big ' + cls(pnl);
+  const idle = !state.startedOnce && !state.paper.pos && state.paper.trades === 0;
+  $('pnlBig').textContent = idle ? '尚未啟動' : signed(pnl, 2);
+  $('pnlBig').className = 'pnl-big ' + (idle ? 'idle' : cls(pnl));
+  $('pnlUnit').hidden = idle;
+  $('pnlPct').hidden = idle;
   $('pnlPct').textContent = signed(pct, 2) + '%';
   $('pnlPct').className = 'pnl-pct ' + cls(pnl);
   $('fundNow').textContent = fmt(eq, 2);
   $('fundNow').className = 'fund-v ' + cls(pnl);
+  const un = E.unrealized(state.paper, state.price);
+  const setBreak = (id, v) => { const el = $(id); el.textContent = signed(v, 2); el.className = 'break-v ' + cls(v); };
+  setBreak('brRealized', state.paper.realized);
+  setBreak('brUnrealized', un);
+  setBreak('brFees', -state.paper.fees);
+  setBreak('brNet', pnl);
   const p = state.paper.pos;
   $('posLine').innerHTML = p
-    ? (p.dir > 0 ? '<span class="up">做多</span>' : '<span class="down">做空</span>') + ' ' + state.sym + ' @ ' + fmt(p.entry) +
-      ' · 名義 ' + fmt(p.notional, 0) + ' USDT · 未實現 <b class="' + cls(E.unrealized(state.paper, state.price)) + '">' + signed(E.unrealized(state.paper, state.price), 2) + '</b>' +
-      ' · 已實現 ' + signed(state.paper.realized, 2) + '（' + state.paper.trades + ' 筆平倉）'
-    : state.running ? '運作中 · 目前空倉，等待訊號 · 已實現 ' + signed(state.paper.realized, 2) + ' USDT（' + state.paper.trades + ' 筆平倉）'
+    ? (p.dir > 0 ? '<span class="up">做多 LONG</span>' : '<span class="down">做空 SHORT</span>') + ' ' + state.sym + ' @ ' + fmt(p.entry) +
+      ' · 名義 ' + fmt(p.notional, 0) + ' USDT · ' + state.paper.trades + ' 筆已平倉'
+    : state.running ? '運作中 · 目前空倉，等待訊號 · ' + state.paper.trades + ' 筆已平倉'
+    : state.startedOnce ? '已暫停 · 目前空倉 · ' + state.paper.trades + ' 筆已平倉'
     : '未啟動 — 按下方按鈕開始紙上運作';
-  drawSpark($('equitySpark'), state.paper.equityHist, pnl >= 0 ? '#2ee6a8' : '#ff5c8a', true);
+  // Equity curve needs enough points to mean anything; flat line otherwise.
+  const hist = state.paper.equityHist;
+  if (hist.length >= 10) drawSpark($('equitySpark'), hist, pnl >= 0 ? '#2ee6a8' : '#ff5c8a', true);
+  else { const { ctx, w, h } = fit($('equitySpark')); ctx.clearRect(0, 0, w, h); }
 }
 
 /* ---------- canvases ---------- */
+// Canvas backing store is only reset when the CSS size actually changes.
 function fit(cv) {
   const r = cv.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
-  cv.width = Math.max(50, r.width * dpr); cv.height = Math.max(50, r.height * dpr);
+  const bw = Math.max(50, Math.round(r.width * dpr)), bh = Math.max(50, Math.round(r.height * dpr));
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w: r.width, h: r.height };
 }
 function drawSpark(cv, data, color, fill) {
-  if (!data || data.length < 2) { const { ctx, w, h } = fit(cv); ctx.clearRect(0, 0, w, h); return; }
   const { ctx, w, h } = fit(cv);
+  ctx.clearRect(0, 0, w, h);
+  if (!data || data.length < 2) return;
   const min = Math.min(...data), max = Math.max(...data), span = (max - min) || 1;
   const X = (i) => i / (data.length - 1) * (w - 4) + 2;
   const Y = (v) => h - 4 - (v - min) / span * (h - 8);
-  ctx.clearRect(0, 0, w, h);
   if (fill) {
     ctx.beginPath(); data.forEach((v, i) => i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)));
     ctx.lineTo(X(data.length - 1), h); ctx.lineTo(X(0), h); ctx.closePath();
     ctx.fillStyle = color + '2e'; ctx.fill();
   }
   ctx.beginPath(); data.forEach((v, i) => i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)));
-  ctx.strokeStyle = color; ctx.lineWidth = 1.8;
-  ctx.shadowColor = color; ctx.shadowBlur = 7; ctx.stroke(); ctx.shadowBlur = 0;
-  const lx = X(data.length - 1), ly = Y(data[data.length - 1]);
-  ctx.fillStyle = '#eaf6ff'; ctx.beginPath(); ctx.arc(lx, ly, 2.2, 0, 7); ctx.fill();
+  ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.fillStyle = '#eaf6ff'; ctx.beginPath();
+  ctx.arc(X(data.length - 1), Y(data[data.length - 1]), 2.2, 0, 7); ctx.fill();
 }
 function drawChart() {
   const cv = $('chart'), { ctx, w, h } = fit(cv);
   ctx.clearRect(0, 0, w, h);
-  const cs = state.candles;
-  if (cs.length < 2) return;
-  const closes = cs.map(c => c.c);
-  const ma7 = E.sma(closes, 7), ma25 = E.sma(closes, 25);
-  $('ma7v').textContent = fmt(ma7[ma7.length - 1]);
-  $('ma25v').textContent = fmt(ma25[ma25.length - 1]);
+  const all = state.candles;
+  if (all.length < 2) return;
+  const closes = closedCloses();
+  const ema7 = E.ema(closes, 7), ema25 = E.ema(closes, 25);
+  $('ema7v').textContent = fmt(ema7[ema7.length - 1]);
+  $('ema25v').textContent = fmt(ema25[ema25.length - 1]);
   const r = E.rsi(closes, 14);
   $('rsiV').textContent = 'RSI ' + (r === null ? '—' : r.toFixed(1));
-  const axisW = 64, volH = h * 0.16, plotH = h - volH - 22, plotW = w - axisW;
+  // Narrow screens show the latest 60 candles so each candle stays readable.
+  const start = w < 640 ? Math.max(0, all.length - 60) : 0;
+  const cs = all.slice(start);
+  const axisW = 64, volH = h * 0.12, plotH = h - volH - 22, plotW = w - axisW;
   let hi = -Infinity, lo = Infinity, vmax = 0;
   cs.forEach(c => { hi = Math.max(hi, c.h); lo = Math.min(lo, c.l); vmax = Math.max(vmax, c.v); });
   const pad = (hi - lo) * 0.1; hi += pad; lo -= pad;
   const X = (i) => (i + 0.5) / cs.length * plotW;
   const Y = (v) => 18 + (hi - v) / (hi - lo) * (plotH - 18);
   const bw = Math.max(1.5, plotW / cs.length * 0.62);
-  // dotted grid + price axis
-  ctx.font = '11px system-ui'; ctx.textAlign = 'left';
+  ctx.font = '12px system-ui'; ctx.textAlign = 'left';
   for (let g = 0; g <= 4; g++) {
     const v = lo + (hi - lo) * g / 4, y = Y(v);
-    ctx.strokeStyle = 'rgba(90,110,150,.16)'; ctx.setLineDash([2, 4]);
+    ctx.strokeStyle = 'rgba(90,110,150,.14)'; ctx.setLineDash([2, 4]);
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = '#7d8aa5'; ctx.fillText(fmt(v), plotW + 8, y + 4);
+    ctx.fillStyle = '#8595b5'; ctx.fillText(fmt(v), plotW + 8, y + 4);
   }
-  // volume
+  // volume, kept quiet so price stays the subject
   cs.forEach((c, i) => {
-    ctx.fillStyle = c.c >= c.o ? 'rgba(46,230,168,.55)' : 'rgba(255,92,138,.55)';
+    ctx.fillStyle = c.c >= c.o ? 'rgba(46,230,168,.28)' : 'rgba(255,92,138,.28)';
     const vh = vmax ? c.v / vmax * volH : 0;
     ctx.fillRect(X(i) - bw / 2, h - 22 - vh, bw, vh);
   });
-  // candles
+  ctx.strokeStyle = 'rgba(90,110,150,.25)';
+  ctx.beginPath(); ctx.moveTo(0, h - 22 - volH); ctx.lineTo(plotW, h - 22 - volH); ctx.stroke();
   cs.forEach((c, i) => {
-    const up = c.c >= c.o, col = up ? '#2ee6a8' : '#ff5c8a';
+    const col = c.c >= c.o ? '#2ee6a8' : '#ff5c8a';
     ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(X(i), Y(c.h)); ctx.lineTo(X(i), Y(c.l)); ctx.stroke();
     const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c));
     ctx.fillRect(X(i) - bw / 2, y1, bw, Math.max(1, y2 - y1));
   });
-  // MAs
+  // EMA lines match the strategy exactly (closed candles).
   const line = (arr, col) => {
     ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; let started = false;
-    arr.forEach((v, i) => { if (v === null) return; started ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); started = true; });
-    ctx.shadowColor = col; ctx.shadowBlur = 6; ctx.stroke(); ctx.shadowBlur = 0;
+    arr.forEach((v, i) => {
+      const vi = i - start;
+      if (vi < 0 || vi >= cs.length) return;
+      started ? ctx.lineTo(X(vi), Y(v)) : ctx.moveTo(X(vi), Y(v)); started = true;
+    });
+    ctx.stroke();
   };
-  line(ma7, '#f5c542'); line(ma25, '#b18cff');
-  // signal capsules (EMA crosses)
-  ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
-  E.crosses(closes).slice(-6).forEach(s => {
-    const c = cs[s.i], buy = s.side === 'buy';
+  line(ema7, '#f5c542'); line(ema25, '#b18cff');
+  // Latest 3 EMA-cross markers, small triangles with labels.
+  ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center';
+  E.crosses(closes).slice(-3).forEach(s => {
+    const vi = s.i - start;
+    if (vi < 0 || vi >= cs.length) return;
+    const c = cs[vi], buy = s.side === 'buy';
     const label = buy ? '▲ 買入' : '▼ 賣出';
-    const tw = ctx.measureText(label).width + 16;
-    const x = Math.min(Math.max(X(s.i), tw / 2 + 2), plotW - tw / 2 - 2);
-    const y = buy ? Math.min(Y(c.l) + 14, plotH - 6) : Math.max(Y(c.h) - 26, 4);
+    const tw = ctx.measureText(label).width + 12;
+    const x = Math.min(Math.max(X(vi), tw / 2 + 2), plotW - tw / 2 - 2);
+    const y = buy ? Math.min(Y(c.l) + 8, plotH - 18) : Math.max(Y(c.h) - 24, 4);
     ctx.fillStyle = buy ? 'rgba(8,60,44,.92)' : 'rgba(80,14,40,.92)';
     ctx.strokeStyle = buy ? '#2ee6a8' : '#ff5c8a'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.roundRect(x - tw / 2, y, tw, 20, 10); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(x - tw / 2, y, tw, 16, 8); ctx.fill(); ctx.stroke();
     ctx.fillStyle = buy ? '#2ee6a8' : '#ff8fb0';
-    ctx.fillText(label, x, y + 14);
+    ctx.fillText(label, x, y + 12);
   });
-  // last price dashed line + tag
   if (state.price) {
     const y = Y(state.price);
-    ctx.strokeStyle = 'rgba(46,230,168,.7)'; ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = state.stale ? 'rgba(133,149,181,.6)' : 'rgba(46,230,168,.55)';
+    ctx.setLineDash([5, 4]);
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = '#123b2e'; ctx.shadowColor = 'rgba(46,230,168,.8)'; ctx.shadowBlur = 10;
-    ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill(); ctx.shadowBlur = 0;
-    ctx.fillStyle = '#2ee6a8'; ctx.textAlign = 'center'; ctx.fillText(fmt(state.price), plotW + axisW / 2, y + 4);
+    ctx.fillStyle = state.stale ? '#232c42' : '#123b2e';
+    ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill();
+    ctx.fillStyle = state.stale ? '#8595b5' : '#2ee6a8';
+    ctx.textAlign = 'center'; ctx.fillText(fmt(state.price), plotW + axisW / 2, y + 4);
   }
-  // time axis
-  ctx.fillStyle = '#7d8aa5'; ctx.textAlign = 'center';
+  ctx.fillStyle = '#8595b5'; ctx.textAlign = 'center';
   for (let g = 0; g < 5; g++) {
     const i = Math.floor((cs.length - 1) * g / 4);
-    const d = new Date(cs[i].t);
-    ctx.fillText(d.toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: TZ }), Math.min(Math.max(X(i), 22), plotW - 22), h - 6);
+    ctx.fillText(new Date(cs[i].t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: TZ }),
+      Math.min(Math.max(X(i), 22), plotW - 22), h - 6);
   }
   $('chartTime').textContent = 'UTC+8 · ' + dateTimeTW();
 }
 
-/* particle wave (own implementation, decorative, toggleable) */
+/* Volatility wave: amplitude follows the stdev of the last 20 closed
+   candle returns; bottom colour follows the current stance. */
+function volatility() {
+  const closes = closedCloses().slice(-21);
+  if (closes.length < 3) return 0.5;
+  const rets = [];
+  for (let i = 1; i < closes.length; i++) rets.push(closes[i] / closes[i - 1] - 1);
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  const sd = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length);
+  return Math.min(1, Math.max(0.15, sd / 0.004));
+}
 let waveT = 0, waveRaf = null;
 function drawWave() {
   const cv = $('wave');
   if (!state.waveOn) {
     const { ctx, w, h } = fit(cv);
     ctx.fillStyle = '#081426'; ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#5d6a84'; ctx.font = '12px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText('展示波浪已關閉（省效能）', w / 2, h / 2);
+    ctx.fillStyle = '#8595b5'; ctx.font = '12px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('波動圖已關閉（省效能）', w / 2, h / 2);
     return;
   }
   const { ctx, w, h } = fit(cv);
@@ -242,45 +278,27 @@ function drawWave() {
   grad.addColorStop(0, '#0a1a33'); grad.addColorStop(1, '#060d1d');
   ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
   const dirBias = state.stance ? state.stance.dir : 0;
-  const cols = 58, rows = 17;
-  const crest = [];
+  const amp = 3 + volatility() * 11;
+  const cols = 58, rows = 13, crest = [];
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const x = i / (cols - 1) * w;
-      const base = h * 0.26 + j / rows * h * 0.64;
-      const y = base + Math.sin(i * 0.34 + waveT * 1.6 + j * 0.55) * 9
-              + Math.cos(i * 0.14 - waveT + j * 0.3) * 6 - dirBias * j * 0.7;
+      const base = h * 0.22 + j / rows * h * 0.68;
+      const y = base + Math.sin(i * 0.34 + waveT * 1.6 + j * 0.55) * amp
+              + Math.cos(i * 0.14 - waveT + j * 0.3) * amp * 0.6 - dirBias * j * 0.5;
       const peak = Math.max(0, 1 - Math.abs(Math.sin(i * 0.34 + waveT * 1.6 + j * 0.55)));
-      if (j === 6) crest.push([x, y]);
-      const hot = peak > 0.88;
-      ctx.fillStyle = hot ? 'rgba(235,248,255,.98)'
-        : dirBias < 0 && j > rows - 5 ? 'rgba(255,92,138,' + (0.25 + peak * 0.65) + ')'
-        : dirBias > 0 && j > rows - 5 ? 'rgba(46,230,168,' + (0.22 + peak * 0.6) + ')'
-        : 'rgba(80,185,255,' + (0.16 + peak * 0.7) + ')';
-      if (hot) { ctx.shadowColor = 'rgba(160,225,255,.95)'; ctx.shadowBlur = 9; }
-      ctx.beginPath(); ctx.arc(x, y, hot ? 2 : 1.3, 0, 7); ctx.fill();
-      if (hot) ctx.shadowBlur = 0;
+      if (j === 5) crest.push([x, y]);
+      ctx.fillStyle = peak > 0.9 ? 'rgba(235,248,255,.95)'
+        : dirBias < 0 && j > rows - 4 ? 'rgba(255,92,138,' + (0.25 + peak * 0.6) + ')'
+        : dirBias > 0 && j > rows - 4 ? 'rgba(46,230,168,' + (0.22 + peak * 0.55) + ')'
+        : 'rgba(80,185,255,' + (0.16 + peak * 0.65) + ')';
+      ctx.beginPath(); ctx.arc(x, y, peak > 0.9 ? 1.8 : 1.2, 0, 7); ctx.fill();
     }
   }
-  // glowing crest line through the middle row
   ctx.beginPath();
   crest.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
-  ctx.strokeStyle = dirBias < 0 ? 'rgba(255,120,165,.55)' : 'rgba(120,220,255,.55)';
-  ctx.lineWidth = 1.2; ctx.shadowColor = 'rgba(90,200,255,.9)'; ctx.shadowBlur = 8;
-  ctx.stroke(); ctx.shadowBlur = 0;
-  // stance arrow markers
-  if (dirBias !== 0) {
-    ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'center';
-    ctx.fillStyle = dirBias > 0 ? '#2ee6a8' : '#ff5c8a';
-    for (let k = 0; k < 5; k++) {
-      const x = w * (0.16 + k * 0.17);
-      const y = h * 0.42 + Math.sin(k * 1.7 + waveT * 2) * 12;
-      ctx.beginPath(); ctx.arc(x, y, 11, 0, 7);
-      ctx.fillStyle = dirBias > 0 ? 'rgba(8,60,44,.9)' : 'rgba(80,14,40,.9)'; ctx.fill();
-      ctx.fillStyle = dirBias > 0 ? '#2ee6a8' : '#ff8fb0';
-      ctx.fillText(dirBias > 0 ? '↗' : '↘', x, y + 5);
-    }
-  }
+  ctx.strokeStyle = dirBias < 0 ? 'rgba(255,120,165,.5)' : 'rgba(120,220,255,.5)';
+  ctx.lineWidth = 1.2; ctx.stroke();
   waveRaf = requestAnimationFrame(drawWave);
 }
 
@@ -288,11 +306,27 @@ function drawWave() {
 function renderHead() {
   $('symIcon').innerHTML = iconSvg(state.sym, 22);
   $('symName').textContent = state.sym;
-  $('bigPrice').textContent = fmt(state.price);
-  $('chg24').textContent = state.chg24 === null ? '—' : signed(state.chg24, 2) + '%';
+  const bp = $('bigPrice');
+  bp.textContent = fmt(state.price);
+  bp.classList.toggle('stale', state.stale);
+  if (state.price && state.prevPrice && state.price !== state.prevPrice) {
+    bp.classList.remove('flash-up', 'flash-down');
+    void bp.offsetWidth;
+    bp.classList.add(state.price > state.prevPrice ? 'flash-up' : 'flash-down');
+  }
+  if (state.price) state.prevPrice = state.price;
+  $('chg24').textContent = state.chg24 === null ? '—' : (state.chg24 > 0 ? '▲ ' : state.chg24 < 0 ? '▼ ' : '') + signed(state.chg24, 2) + '%';
   $('chg24').className = 'chg ' + cls(state.chg24 || 0);
   const tag = $('waveTag');
-  if (state.price) { tag.hidden = false; tag.textContent = state.sym + ' ' + fmt(state.price) + ' USDT · ' + timeTW(); }
+  if (state.price) { tag.hidden = false; tag.textContent = state.sym + ' ' + fmt(state.price) + ' USDT · 更新 ' + timeTW(); }
+  // Selected ticker card mirrors the main price exactly (same source, same tick).
+  const sel = document.querySelector('.tick.selected');
+  if (sel && state.price) {
+    sel.querySelector('.tick-price').textContent = fmt(state.price);
+    const chgEl = sel.querySelector('.tick-chg');
+    chgEl.textContent = signed(state.chg24, 2) + '%';
+    chgEl.className = 'tick-chg ' + cls(state.chg24 || 0);
+  }
 }
 function renderBook() {
   if (!state.book) return;
@@ -304,7 +338,7 @@ function renderBook() {
 function renderBand() {
   const band = $('tickerBand');
   band.innerHTML = COINS.map(c => {
-    const t = state.tickers[c];
+    const t = c === state.sym && state.price ? { price: state.price, chg: state.chg24 } : state.tickers[c];
     return '<button class="tick' + (c === state.sym ? ' selected' : '') + '" data-sym="' + c + '">' +
       '<span class="tick-top">' + iconSvg(c, 18) + c + '</span>' +
       '<div class="tick-price">' + (t ? fmt(t.price) : '—') + '</div>' +
@@ -318,27 +352,44 @@ function renderBand() {
   });
 }
 async function switchSym(sym) {
-  if (state.paper.pos && sym !== state.sym) {
+  if (sym === state.sym) return;
+  if (state.paper.pos && state.price && !state.stale) {
     const r = E.close(state.paper, state.price);
     log('平倉', '切換標的前平倉 ' + state.sym + '，淨盈虧 ' + signed(r.net, 2) + ' USDT', cls(r.net));
   }
   state.sym = sym;
+  state.gen++; state.price = null; state.prevPrice = null; state.candles = []; state.book = null;
   $('chartMsg').hidden = false; $('chartMsg').textContent = '載入 ' + sym + ' K 線中…';
+  renderBand();
   await refresh(true);
   log('切換標的', '主圖切到 ' + sym + '，Miru 重新評估');
   evaluate('switch');
 }
+function setStale(stale, errMsg) {
+  if (stale && !state.stale && state.running) log('停止評估', '行情超過 15 秒未更新，暫停紙上交易直到數據恢復', 'down');
+  state.stale = stale;
+  const c = $('connState');
+  if (stale) {
+    c.textContent = '● 行情逾時，已停止評估' + (errMsg ? '（' + errMsg + '）' : '');
+    c.className = 'conn err';
+  } else {
+    c.textContent = '● 即時連線 OKX';
+    c.className = 'conn ok';
+  }
+}
 async function refresh(full) {
+  const gen = state.gen;
   try {
-    if (full) await loadCandles();
-    await Promise.all([loadTicker(), loadBook()]);
-    $('connState').textContent = '● 即時連線 OKX';
-    $('connState').className = 'conn ok';
+    if (full) await loadCandles(gen);
+    await Promise.all([loadTicker(gen), loadBook(gen)]);
+    if (gen !== state.gen) return;
+    state.lastOkAt = Date.now();
+    setStale(false);
     $('chartMsg').hidden = true;
   } catch (e) {
-    $('connState').textContent = '● 行情連線失敗：' + e.message;
-    $('connState').className = 'conn err';
-    if (!state.candles.length) { $('chartMsg').hidden = false; $('chartMsg').textContent = '抓不到行情（' + e.message + '），不顯示假數據，稍後自動重試'; }
+    if (gen !== state.gen) return;
+    if (!state.lastOkAt || Date.now() - state.lastOkAt > STALE_MS) setStale(true, e.message);
+    if (!state.candles.length) { $('chartMsg').hidden = false; $('chartMsg').textContent = '抓不到行情（' + e.message + '），稍後自動重試'; }
   }
   renderHead(); renderBook(); drawChart(); renderPaper();
 }
@@ -346,36 +397,48 @@ async function refresh(full) {
 /* ---------- controls ---------- */
 $('runBtn').addEventListener('click', () => {
   state.running = !state.running;
+  if (state.running) state.startedOnce = true;
   const b = $('runBtn');
-  b.textContent = state.running ? '⏸ 暫停運作' : '▶ 啟動 AI 紙上運作';
+  b.textContent = state.running ? '⏸ 暫停運作' : '▶ 啟動紙上運作';
   b.classList.toggle('running', state.running);
   log(state.running ? '啟動' : '暫停', state.running
-    ? 'Miru 開始紙上運作：每 5 秒評估 EMA7/25 + RSI，部位 20%，不實盤'
+    ? 'Miru 開始紙上運作：以已收盤 K 線評估 EMA7/25 + RSI，部位 20%，不實盤'
     : '已暫停評估，現有紙上部位保留不動');
   if (state.running) evaluate('start'); else renderPaper();
 });
+let resetArmed = null;
 $('resetBtn').addEventListener('click', () => {
+  const b = $('resetBtn');
+  if (!resetArmed) {
+    b.textContent = '再按一次確認重置';
+    b.classList.add('armed');
+    resetArmed = setTimeout(() => { resetArmed = null; b.textContent = '重置'; b.classList.remove('armed'); }, 3000);
+    return;
+  }
+  clearTimeout(resetArmed); resetArmed = null;
+  b.textContent = '重置'; b.classList.remove('armed');
   state.paper = E.createPaper(10000);
+  state.startedOnce = state.running;
   log('重置', '紙上資金回到 10,000 USDT，部位與已實現清空');
   renderPaper();
 });
 $('waveToggle').addEventListener('click', () => {
   state.waveOn = !state.waveOn;
-  $('waveToggle').textContent = '波浪：' + (state.waveOn ? '開' : '關');
+  $('waveToggle').textContent = '波動圖：' + (state.waveOn ? '開' : '關');
   $('waveToggle').setAttribute('aria-pressed', String(state.waveOn));
   if (state.waveOn) drawWave(); else { cancelAnimationFrame(waveRaf); drawWave(); }
 });
 $('tfGroup').addEventListener('click', async (e) => {
   const tf = e.target.dataset && e.target.dataset.tf;
   if (!tf || tf === state.tf) return;
-  state.tf = tf;
+  state.tf = tf; state.gen++;
   $('tfGroup').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
   await refresh(true); evaluate('tf');
 });
 document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tab));
   for (const v of ['terminal', 'signals', 'goal']) $('view-' + v).hidden = v !== tab.dataset.tab;
-  if (tab.dataset.tab === 'terminal') { drawChart(); renderBand(); }
+  if (tab.dataset.tab === 'terminal') { drawChart(); renderBand(); renderHead(); }
 }));
 window.addEventListener('resize', () => { drawChart(); renderBand(); renderPaper(); });
 
@@ -384,19 +447,20 @@ setInterval(() => { $('clock').textContent = timeTW(); }, 1000);
 (async () => {
   renderBand();
   await refresh(true);
-  await loadBand(); renderBand();
+  await loadBand(); renderBand(); renderHead();
   evaluate('boot');
-  log('就緒', '工作站載入完成，行情來自 OKX 公開數據；按「啟動 AI 紙上運作」開始');
+  log('就緒', '工作站載入完成，行情來自 OKX 公開數據；按「啟動紙上運作」開始');
   if (new URLSearchParams(location.search).get('run') === '1') $('runBtn').click();
-  if (state.waveOn) drawWave(); else { $('waveToggle').textContent = '波浪：關'; drawWave(); }
+  if (state.waveOn) drawWave(); else { $('waveToggle').textContent = '波動圖：關'; $('waveToggle').setAttribute('aria-pressed', 'false'); drawWave(); }
   setInterval(async () => {
     await refresh(false);
-    if (state.running) {
+    if (state.lastOkAt && Date.now() - state.lastOkAt > STALE_MS) { setStale(true); renderHead(); drawChart(); }
+    if (state.running && !state.stale) {
       state.paper.equityHist.push(E.equity(state.paper, state.price));
       if (state.paper.equityHist.length > 240) state.paper.equityHist.shift();
       evaluate('tick');
     }
   }, 5000);
   setInterval(async () => { await refresh(true); evaluate('candle'); }, 30000);
-  setInterval(async () => { await loadBand(); renderBand(); }, 30000);
+  setInterval(async () => { await loadBand(); renderBand(); renderHead(); }, 30000);
 })();

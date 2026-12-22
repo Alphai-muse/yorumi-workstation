@@ -55,7 +55,7 @@
 
   var FEE = 0.0005; // 0.05% per side, estimated
   function createPaper(initial) {
-    return { initial: initial, cash: initial, pos: null, realized: 0, trades: 0, equityHist: [initial] };
+    return { initial: initial, cash: initial, pos: null, realized: 0, fees: 0, trades: 0, equityHist: [initial] };
   }
   function equity(paper, price) {
     if (!paper.pos || !price) return paper.cash;
@@ -73,6 +73,7 @@
     const notional = paper.cash * (fraction || 0.2);
     const fee = notional * FEE;
     paper.cash -= fee;
+    paper.fees += fee;
     paper.pos = { dir: dir, entry: price, qty: notional / price, notional: notional, feeIn: fee };
     return paper.pos;
   }
@@ -83,6 +84,7 @@
     const fee = p.qty * price * FEE;
     const net = gross - fee;
     paper.cash += net;
+    paper.fees += fee;
     paper.realized += net - p.feeIn;
     paper.trades++;
     paper.pos = null;

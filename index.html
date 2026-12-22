@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Yorumi 工作站 — AI 量化運作台（紙上交易）</title>
-<meta name="description" content="看得到 AI 在運作的量化工作站：即時行情、紙上交易盈虧、決策日誌。僅紙上模擬，不實盤、不保證獲利。">
+<title>Yorumi 工作站 — 量化紙上工作站</title>
+<meta name="description" content="量化紙上工作站：即時行情、紙上交易盈虧、決策日誌。僅紙上模擬，不實盤、不保證獲利。">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -27,14 +27,12 @@
       <div class="sym-block">
         <div class="sym-row"><span id="symIcon" class="sym-icon"></span><span id="symName" class="sym-name">BTC</span><span class="badge">紙上</span></div>
         <div class="price-row"><span id="bigPrice" class="big-price">—</span><span class="unit">USDT</span><span id="chg24" class="chg">—</span><span class="dim">24h</span></div>
-        <div class="ma-legend"><span class="ma7">— MA7 <b id="ma7v">—</b></span><span class="ma25">— MA25 <b id="ma25v">—</b></span><span class="dim" id="rsiV">RSI —</span></div>
+        <div class="ema-legend"><span class="ema7">— EMA7 <b id="ema7v">—</b></span><span class="ema25">— EMA25 <b id="ema25v">—</b></span><span class="dim" id="rsiV">RSI —</span></div>
       </div>
       <div class="chart-ctl">
         <div class="tf-group" id="tfGroup">
           <button data-tf="5m">5m</button><button data-tf="15m" class="active">15m</button><button data-tf="1H">1h</button><button data-tf="4H">4h</button>
         </div>
-        <div class="stance-line" id="stanceLine">Miru 立場：—</div>
-        <div class="stance-sub" id="stanceSub">等待數據</div>
       </div>
     </div>
     <div class="chart-wrap"><canvas id="chart"></canvas><div id="chartMsg" class="chart-msg">載入 K 線中…</div></div>
@@ -42,27 +40,42 @@
   </section>
 
   <aside class="card ai-card">
-    <div class="ai-head"><span class="ai-title">✦ Miru <span id="aiDir">觀望</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波浪：開</button></div>
-    <div class="pnl-row"><span id="pnlLabel" class="pnl-label">紙上盈虧</span><span id="pnlBig" class="pnl-big flat">0.00</span><span class="unit">USDT</span><span id="pnlPct" class="pnl-pct flat">0.00%</span></div>
+    <div class="section-head">狀態與盈虧</div>
+    <div class="ai-head"><span class="ai-title">Miru <span id="aiDir">觀望</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波動圖：開</button></div>
+    <div class="stance-reason" id="stanceReason">等待數據</div>
+    <div class="pnl-row"><span id="pnlLabel" class="pnl-label">淨值變動</span><span id="pnlBig" class="pnl-big idle">尚未啟動</span><span class="unit" id="pnlUnit" hidden>USDT</span><span id="pnlPct" class="pnl-pct flat" hidden>0.00%</span></div>
     <div class="fund-row">
       <div><div class="dim">初始資金</div><div class="fund-v" id="fundInit">10,000</div></div>
       <canvas id="equitySpark" width="180" height="44"></canvas>
       <div class="fund-right"><div class="dim">當前資金</div><div class="fund-v" id="fundNow">10,000.00</div></div>
     </div>
+    <div class="pnl-break">
+      <div><div class="dim">已實現</div><div class="break-v" id="brRealized">0.00</div></div>
+      <div><div class="dim">未實現</div><div class="break-v" id="brUnrealized">0.00</div></div>
+      <div><div class="dim">手續費</div><div class="break-v" id="brFees">0.00</div></div>
+      <div><div class="dim">淨變動</div><div class="break-v" id="brNet">0.00</div></div>
+    </div>
+
+    <div class="section-head">持倉與風險</div>
     <div class="pos-line" id="posLine">未啟動 — 按下方按鈕開始紙上運作</div>
+
+    <div class="section-head">市場判斷</div>
     <div class="wave-wrap"><canvas id="wave"></canvas><div id="waveTag" class="wave-tag" hidden></div></div>
+    <div class="wave-cap dim">波動圖：振幅對應近 20 根已收盤 K 線的波動率，底部顏色對應 Miru 立場</div>
     <div class="book-block">
       <div class="dim">十檔掛單量（OKX 即時）</div>
       <div class="book-bar"><div id="bidBar" class="bid-bar"></div><div id="askBar" class="ask-bar"></div></div>
       <div class="book-nums"><span id="bidPct" class="up">買盤 —</span><span id="askPct" class="down">賣盤 —</span></div>
     </div>
+
+    <div class="section-head">日誌與控制</div>
     <div class="ai-actions">
-      <button id="runBtn" class="run-btn">▶ 啟動 AI 紙上運作</button>
+      <button id="runBtn" class="run-btn">▶ 啟動紙上運作</button>
       <button id="resetBtn" class="ghost-btn big">重置</button>
     </div>
-    <div class="log-head">決策日誌 <span class="dim">（即時產生，非回放）</span></div>
+    <div class="log-head">決策日誌</div>
     <ol id="log" class="log" aria-live="polite"></ol>
-    <p class="disclaimer">僅紙上模擬交易，不連接任何實盤帳戶、不下真實訂單；本地規則引擎（EMA/RSI）非真 AI 模型。過去表現不代表未來，不保證獲利，非投資建議。</p>
+    <p class="disclaimer">僅紙上模擬交易，不連接任何實盤帳戶、不下真實訂單；Miru 為本地規則引擎（EMA/RSI），不是真 AI 模型。過去表現不代表未來，不保證獲利，非投資建議。</p>
   </aside>
 
   <section class="ticker-band" id="tickerBand" aria-label="即時行情"></section>
@@ -80,10 +93,10 @@
   <section class="card wide-card">
     <h2>策略目標</h2>
     <ul class="goal-list">
-      <li><b>規則</b>：EMA7/EMA25 交叉定方向，RSI 過熱（&gt;72）不追多、過冷（&lt;28）不追空；訊號膠囊標在主圖上。</li>
-      <li><b>部位</b>：紙上資金 10,000 USDT，每次用 20% 名義部位，方向翻轉或 RSI 極端時平倉；手續費以 0.05% 估算計入。</li>
-      <li><b>節奏</b>：每 5 秒以最新價評估一次，決策即時寫入日誌；行情每 5 秒更新、K 線每 30 秒更新。</li>
-      <li><b>誠實邊界</b>：本地規則引擎，不是真 AI 模型；只做紙上模擬，不實盤、不保證獲利。抓不到行情時畫面會明示，不造假數字。</li>
+      <li><b>規則</b>：EMA7/EMA25 交叉定方向，RSI 過熱（&gt;72）不追多、過冷（&lt;28）不追空；判斷只用已收盤 K 線，最近 3 個交叉標記在主圖上。</li>
+      <li><b>部位</b>：紙上資金 10,000 USDT，每次用 20% 名義部位，方向翻轉或 RSI 極端時平倉；手續費以 0.05%/邊估算，單獨列示。</li>
+      <li><b>節奏</b>：每 5 秒評估一次，決策即時寫入日誌；行情每 5 秒更新、K 線每 30 秒更新。行情超過 15 秒未更新時停止評估與紙上交易。</li>
+      <li><b>誠實邊界</b>：本地規則引擎，不是真 AI 模型；只做紙上模擬，不實盤、不保證獲利。抓不到行情時畫面會明示並停止評估。</li>
     </ul>
   </section>
 </main>
