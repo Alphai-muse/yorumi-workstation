@@ -140,7 +140,10 @@ function drawSpark(cv, data, color, fill) {
     ctx.fillStyle = color + '2e'; ctx.fill();
   }
   ctx.beginPath(); data.forEach((v, i) => i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)));
-  ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = 1.8;
+  ctx.shadowColor = color; ctx.shadowBlur = 7; ctx.stroke(); ctx.shadowBlur = 0;
+  const lx = X(data.length - 1), ly = Y(data[data.length - 1]);
+  ctx.fillStyle = '#eaf6ff'; ctx.beginPath(); ctx.arc(lx, ly, 2.2, 0, 7); ctx.fill();
 }
 function drawChart() {
   const cv = $('chart'), { ctx, w, h } = fit(cv);
@@ -184,9 +187,9 @@ function drawChart() {
   });
   // MAs
   const line = (arr, col) => {
-    ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.4; let started = false;
+    ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; let started = false;
     arr.forEach((v, i) => { if (v === null) return; started ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); started = true; });
-    ctx.stroke();
+    ctx.shadowColor = col; ctx.shadowBlur = 6; ctx.stroke(); ctx.shadowBlur = 0;
   };
   line(ma7, '#f5c542'); line(ma25, '#b18cff');
   // signal capsules (EMA crosses)
@@ -208,7 +211,8 @@ function drawChart() {
     const y = Y(state.price);
     ctx.strokeStyle = 'rgba(46,230,168,.7)'; ctx.setLineDash([5, 4]);
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = '#123b2e'; ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill();
+    ctx.fillStyle = '#123b2e'; ctx.shadowColor = 'rgba(46,230,168,.8)'; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.roundRect(plotW + 2, y - 10, axisW - 4, 20, 5); ctx.fill(); ctx.shadowBlur = 0;
     ctx.fillStyle = '#2ee6a8'; ctx.textAlign = 'center'; ctx.fillText(fmt(state.price), plotW + axisW / 2, y + 4);
   }
   // time axis
@@ -238,20 +242,32 @@ function drawWave() {
   grad.addColorStop(0, '#0a1a33'); grad.addColorStop(1, '#060d1d');
   ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
   const dirBias = state.stance ? state.stance.dir : 0;
-  const cols = 46, rows = 15;
+  const cols = 58, rows = 17;
+  const crest = [];
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < cols; i++) {
       const x = i / (cols - 1) * w;
-      const base = h * 0.28 + j / rows * h * 0.62;
-      const y = base + Math.sin(i * 0.42 + waveT * 1.6 + j * 0.55) * 9
-              + Math.cos(i * 0.17 - waveT + j * 0.3) * 6 - dirBias * j * 0.7;
-      const peak = Math.max(0, 1 - Math.abs(Math.sin(i * 0.42 + waveT * 1.6 + j * 0.55)));
-      ctx.fillStyle = peak > 0.86 ? 'rgba(230,245,255,.95)'
-        : dirBias < 0 && j > rows - 5 ? 'rgba(255,92,138,' + (0.25 + peak * 0.6) + ')'
-        : 'rgba(70,170,255,' + (0.18 + peak * 0.65) + ')';
-      ctx.beginPath(); ctx.arc(x, y, peak > 0.86 ? 1.9 : 1.3, 0, 7); ctx.fill();
+      const base = h * 0.26 + j / rows * h * 0.64;
+      const y = base + Math.sin(i * 0.34 + waveT * 1.6 + j * 0.55) * 9
+              + Math.cos(i * 0.14 - waveT + j * 0.3) * 6 - dirBias * j * 0.7;
+      const peak = Math.max(0, 1 - Math.abs(Math.sin(i * 0.34 + waveT * 1.6 + j * 0.55)));
+      if (j === 6) crest.push([x, y]);
+      const hot = peak > 0.88;
+      ctx.fillStyle = hot ? 'rgba(235,248,255,.98)'
+        : dirBias < 0 && j > rows - 5 ? 'rgba(255,92,138,' + (0.25 + peak * 0.65) + ')'
+        : dirBias > 0 && j > rows - 5 ? 'rgba(46,230,168,' + (0.22 + peak * 0.6) + ')'
+        : 'rgba(80,185,255,' + (0.16 + peak * 0.7) + ')';
+      if (hot) { ctx.shadowColor = 'rgba(160,225,255,.95)'; ctx.shadowBlur = 9; }
+      ctx.beginPath(); ctx.arc(x, y, hot ? 2 : 1.3, 0, 7); ctx.fill();
+      if (hot) ctx.shadowBlur = 0;
     }
   }
+  // glowing crest line through the middle row
+  ctx.beginPath();
+  crest.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.strokeStyle = dirBias < 0 ? 'rgba(255,120,165,.55)' : 'rgba(120,220,255,.55)';
+  ctx.lineWidth = 1.2; ctx.shadowColor = 'rgba(90,200,255,.9)'; ctx.shadowBlur = 8;
+  ctx.stroke(); ctx.shadowBlur = 0;
   // stance arrow markers
   if (dirBias !== 0) {
     ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'center';
