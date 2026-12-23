@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yorumi 工作站 — 量化紙上工作站</title>
-<meta name="description" content="量化紙上工作站：即時行情、紙上交易盈虧、決策日誌。僅紙上模擬，不實盤、不保證獲利。">
+<meta name="description" content="量化紙上工作站：即時行情、Miru 規則引擎（本機 EMA/RSI 規則，不是 AI 模型）紙上交易盈虧、運作日誌。僅紙上模擬，不實盤、不保證獲利。">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -40,7 +40,8 @@
   </section>
 
   <aside class="card ai-card">
-    <div class="ai-head"><span class="ai-title">Miru <span id="aiDir">觀望</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波動圖：開</button></div>
+    <div class="ai-head"><span class="ai-title">Miru 規則引擎 <span id="aiDir">觀望</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波動圖：開</button></div>
+    <div class="dim">本機規則（EMA7/25 + RSI），不是 AI 模型</div>
     <div class="stance-reason" id="stanceReason">等待數據</div>
     <div class="ai-actions">
       <button id="runBtn" class="run-btn">▶ 啟動紙上運作</button>
@@ -65,7 +66,7 @@
       <div class="book-bar"><div id="bidBar" class="bid-bar"></div><div id="askBar" class="ask-bar"></div></div>
       <div class="book-nums"><span id="bidPct" class="up">買盤 —</span><span id="askPct" class="down">賣盤 —</span></div>
     </div>
-    <div class="log-head">決策日誌</div>
+    <div class="log-head">運作日誌</div>
     <ol id="log" class="log" aria-live="polite"></ol>
   </aside>
 
@@ -75,7 +76,7 @@
 <main id="view-signals" class="layout single" hidden>
   <section class="card wide-card">
     <h2>信號記錄</h2>
-    <p class="dim">本工作站運行期間 Miru 產生的每一次判斷與紙上動作，依時間倒序。重新整理後清空（不儲存）。</p>
+    <p class="dim">本工作站運行期間 Miru 規則引擎產生的每一次評估與紙上動作，依時間倒序。重新整理後清空（不儲存）。</p>
     <ol id="signalList" class="log tall"></ol>
   </section>
 </main>

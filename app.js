@@ -421,7 +421,7 @@ async function switchSym(sym) {
   { const m = $('chartMsg'); m.hidden = false; m.className = 'chart-msg'; m.textContent = '載入 ' + sym + ' K 線中…'; }
   renderBand();
   await refresh(true);
-  log('切換標的', '主圖切到 ' + sym + '，Miru 重新評估');
+  log('切換標的', '主圖切到 ' + sym + '，規則引擎重新評估');
   evaluate('switch');
 }
 function setStale(stale, errMsg) {
@@ -491,7 +491,7 @@ $('runBtn').addEventListener('click', () => {
   b.textContent = state.running ? '⏸ 暫停運作' : '▶ 啟動紙上運作';
   b.classList.toggle('running', state.running);
   log(state.running ? '啟動' : '暫停', state.running
-    ? 'Miru 開始紙上運作：以已收盤 K 線評估 EMA7/25 + RSI，部位 20%，不實盤'
+    ? 'Miru 規則引擎開始紙上運作（本機規則，不是 AI 模型）：以已收盤 K 線評估 EMA7/25 + RSI，部位 20%，不實盤'
     : '已暫停評估，現有紙上部位保留不動');
   if (state.running) evaluate('start'); else renderPaper();
 });
