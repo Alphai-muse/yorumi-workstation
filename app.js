@@ -438,8 +438,13 @@ function setStale(stale, errMsg) {
 }
 function updateChartTime() {
   // Last SUCCESSFUL update, frozen while disconnected (not wall clock).
-  $('chartTime').textContent = state.lastOkAt
-    ? '最後更新 UTC+8 ' + timeTW(new Date(state.lastOkAt)) : '最後更新 —';
+  // Stale data turns the timestamp red with 已過期 (item 3 transparency).
+  const el = $('chartTime');
+  const stale = state.stale || state.candleStale;
+  el.textContent = (state.lastOkAt
+    ? '最後更新 UTC+8 ' + timeTW(new Date(state.lastOkAt)) : '最後更新 —')
+    + (stale ? ' ⚠ 已過期' : '');
+  el.classList.toggle('stale-time', !!stale);
 }
 function setCandleStale(stale) {
   if (stale && !state.candleStale && state.running)
@@ -572,6 +577,7 @@ setInterval(() => {
   }
   if (state.candlesOkAt && Date.now() - state.candlesOkAt > CANDLE_STALE_MS && !state.candleStale)
     setCandleStale(true);
+  updateChartTime(); // 已過期變色不依賴抓取是否完成
 }, 1000);
 (async () => {
   renderBand();
