@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Yorumi 工作站 — 量化紙上工作站</title>
-<meta name="description" content="量化紙上工作站：即時行情、Miru 規則引擎（本機 EMA/RSI 規則，不是 AI 模型）紙上交易盈虧、運作日誌。僅紙上模擬，不實盤、不保證獲利。">
+<title>Yorumi 工作站 — 量化模擬交易工作站（假錢）</title>
+<meta name="description" content="量化模擬交易工作站（假錢）：即時行情、Miru 規則引擎（本機 EMA/RSI 規則，不是 AI 模型）模擬交易（假錢）盈虧、運作日誌。僅模擬交易（假錢），不實盤、不保證獲利。">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -25,7 +25,7 @@
   <section class="card chart-card">
     <div class="chart-head">
       <div class="sym-block">
-        <div class="sym-row"><span id="symIcon" class="sym-icon"></span><span id="symName" class="sym-name">BTC</span><span class="badge">紙上</span></div>
+        <div class="sym-row"><span id="symIcon" class="sym-icon"></span><span id="symName" class="sym-name">BTC</span><span class="badge">模擬（假錢）</span></div>
         <div class="price-row"><span id="bigPrice" class="big-price">—</span><span class="unit">USDT</span><span id="chg24" class="chg">—</span><span class="dim">24h</span></div>
         <div class="ema-legend"><span class="ema7">— EMA7 <b id="ema7v">—</b></span><span class="ema25">— EMA25 <b id="ema25v">—</b></span><span class="dim" id="rsiV">RSI —</span></div>
       </div>
@@ -36,15 +36,16 @@
       </div>
     </div>
     <div class="chart-wrap" id="chartWrap"><canvas id="chart"></canvas><div id="pricePulse" class="price-pulse" hidden></div><div id="crossV" class="cross-line v" hidden></div><div id="crossH" class="cross-line h" hidden></div><div id="crossPrice" class="cross-price" hidden></div><div id="crossOhlc" class="cross-ohlc" hidden></div><div id="chartMsg" class="chart-msg">載入 K 線中…</div></div>
-    <div class="chart-foot"><span id="dataSrc">數據：OKX 公開行情</span><span>僅紙上模擬，非投資建議</span><span id="chartTime">最後更新 —</span></div>
+    <div class="chart-foot"><span id="dataSrc">數據：OKX 公開行情</span><span>僅模擬交易（假錢），非投資建議</span><span id="chartTime">最後更新 —</span></div>
   </section>
 
   <aside class="card ai-card">
-    <div class="ai-head"><span class="ai-title">Miru 規則引擎 <span id="aiDir">觀望</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波動圖：開</button></div>
+    <div class="ai-head"><span class="ai-title">Miru 規則引擎 <span id="aiDir">先不要動</span></span><button id="waveToggle" class="ghost-btn" aria-pressed="true">波動圖：開</button></div>
     <div class="dim">本機規則（EMA7/25 + RSI），不是 AI 模型</div>
+    <div class="dim">白話：EMA 是最近價格的平均線（7 根看短期、25 根看長期），短期在長期上方偏向買；RSI 是漲跌溫度計（0–100），太熱不追買、太冷不追賣。</div>
     <div class="stance-reason" id="stanceReason">等待數據</div>
     <div class="ai-actions">
-      <button id="runBtn" class="run-btn">▶ 啟動紙上運作</button>
+      <button id="runBtn" class="run-btn">▶ 啟動模擬交易（假錢）</button>
       <button id="resetBtn" class="ghost-btn big">重置</button>
     </div>
     <div class="pnl-row"><span id="pnlLabel" class="pnl-label">淨值變動</span><span id="pnlBig" class="pnl-big idle">尚未啟動</span><span class="unit" id="pnlUnit" hidden>USDT</span><span id="pnlPct" class="pnl-pct flat" hidden>0.00%</span></div>
@@ -59,8 +60,8 @@
       <div><div class="dim">手續費</div><div class="break-v" id="brFees">0.00</div></div>
       <div><div class="dim">淨變動</div><div class="break-v" id="brNet">0.00</div></div>
     </div>
-    <div class="pos-line" id="posLine">未啟動 — 按上方按鈕開始紙上運作</div>
-    <div class="wave-block"><div class="wave-wrap"><canvas id="wave"></canvas></div><div class="wave-meta"><span class="wave-vol" id="waveVol">波動率 —</span><span class="wave-legend">振幅＝近 20 根波動率 · 底色＝立場</span></div></div>
+    <div class="pos-line" id="posLine">未啟動 — 按上方按鈕開始模擬交易（假錢）</div>
+    <div class="wave-block"><div class="wave-wrap"><canvas id="wave"></canvas></div><div class="wave-meta"><span class="wave-vol" id="waveVol">波動率 —</span><span class="wave-legend">振幅＝近 20 根波動率 · 底色＝偏向（買／賣／先不要動）</span></div></div>
     <div class="book-block">
       <div class="dim">十檔掛單量（OKX 即時）</div>
       <div class="book-bar"><div id="bidBar" class="bid-bar"></div><div id="askBar" class="ask-bar"></div></div>
@@ -76,7 +77,7 @@
 <main id="view-signals" class="layout single" hidden>
   <section class="card wide-card">
     <h2>信號記錄</h2>
-    <p class="dim">本工作站運行期間 Miru 規則引擎產生的每一次評估與紙上動作，依時間倒序。重新整理後清空（不儲存）。</p>
+    <p class="dim">本工作站運行期間 Miru 規則引擎產生的每一次評估與模擬動作（假錢），依時間倒序。重新整理後清空（不儲存）。</p>
     <ol id="signalList" class="log tall"></ol>
   </section>
 </main>
@@ -85,11 +86,11 @@
   <section class="card wide-card">
     <h2>策略目標</h2>
     <ul class="goal-list">
-      <li><b>規則</b>：EMA7/EMA25 交叉定方向，RSI 過熱（&gt;72）不追多、過冷（&lt;28）不追空；判斷只用已收盤 K 線，最近 3 個交叉標記在主圖上。</li>
-      <li><b>部位</b>：紙上資金 10,000 USDT，每次用 20% 名義部位，方向翻轉或 RSI 極端時平倉；手續費以 0.05%/邊估算，單獨列示。</li>
-      <li><b>節奏</b>：每 5 秒評估一次，決策即時寫入日誌；行情每 5 秒更新、K 線每 30 秒更新。行情超過 15 秒未更新時停止評估與紙上交易。</li>
-      <li><b>誠實邊界</b>：本地規則引擎，不是真 AI 模型；只做紙上模擬，不實盤、不保證獲利。抓不到行情時畫面會明示並停止評估。</li>
-      <li><b>免責聲明</b>：僅紙上模擬交易，不連接任何實盤帳戶、不下真實訂單；Miru 為本地規則引擎（EMA/RSI），不是真 AI 模型。過去表現不代表未來，不保證獲利，非投資建議。紙上部位未設定止損，風險未封頂。</li>
+      <li><b>規則</b>：EMA 是價格平均線，短期（EMA7）在長期（EMA25）上方偏向買、下方偏向賣；RSI 是漲跌溫度計（0–100），太熱（&gt;72）先不要追買、太冷（&lt;28）先不要追賣；判斷只用已收盤 K 線，最近 3 個交叉標記在主圖上。</li>
+      <li><b>部位</b>：模擬資金（假錢） 10,000 USDT，每次用 20% 名義部位，方向翻轉或 RSI 極端時平倉；手續費買和賣各收 0.05%，來回共約 0.1%，總額單獨列示。</li>
+      <li><b>節奏</b>：每 5 秒評估一次，決策即時寫入日誌；行情每 5 秒更新、K 線每 30 秒更新。行情超過 15 秒未更新時停止評估與模擬交易（假錢）。</li>
+      <li><b>誠實邊界</b>：本地規則引擎，不是真 AI 模型；只做模擬交易（假錢），不實盤、不保證獲利。抓不到行情時畫面會明示並停止評估。</li>
+      <li><b>免責聲明</b>：僅模擬交易（假錢）交易，不連接任何實盤帳戶、不下真實訂單；Miru 為本地規則引擎（EMA/RSI），不是真 AI 模型。過去表現不代表未來，不保證獲利，非投資建議。模擬部位（假錢）未設定止損，風險未封頂。</li>
     </ul>
   </section>
 </main>

@@ -110,9 +110,9 @@ function evaluate(source) {
   }
   if (!state.paper.pos && st.dir !== 0) {
     const p = E.open(state.paper, st.dir, state.price, 0.2, state.sym);
-    log(st.dir > 0 ? '紙上做多' : '紙上做空', state.sym + ' @ ' + fmt(state.price) + '，名義部位 ' + fmt(p.notional, 0) + ' USDT — ' + st.reason, st.dir > 0 ? 'up' : 'down');
+    log(st.dir > 0 ? '模擬買入（假錢）' : '模擬賣出（假錢）', state.sym + ' @ ' + fmt(state.price) + '，名義部位 ' + fmt(p.notional, 0) + ' USDT — ' + st.reason, st.dir > 0 ? 'up' : 'down');
   } else if (!state.paper.pos && st.dir === 0 && source === 'tick' && state.logCount % 6 === 0) {
-    log('觀望', st.reason);
+    log('先不要動', st.reason);
   }
   renderPaper();
 }
@@ -139,12 +139,12 @@ function renderPaper() {
   setBreak('brNet', pnl);
   const p = state.paper.pos;
   $('posLine').innerHTML = p
-    ? '持倉 ' + (p.dir > 0 ? '<span class="up">做多</span>' : '<span class="down">做空</span>') + ' ' + p.sym + ' @ ' + fmt(p.entry) +
+    ? '持倉 ' + (p.dir > 0 ? '<span class="up">模擬買入</span>' : '<span class="down">模擬賣出</span>') + ' ' + p.sym + ' @ ' + fmt(p.entry) +
       '<br>名義 ' + fmt(p.notional, 0) + ' USDT · 倉位比例 ' + (eq > 0 ? (p.notional / eq * 100).toFixed(1) : '—') + '% · <span class="warn">⚠ 止損未設定 · 風險未封頂</span>' +
       '<br>' + state.paper.trades + ' 筆已平倉'
     : state.running ? '持倉：空倉，等待訊號 · ' + state.paper.trades + ' 筆已平倉'
     : state.startedOnce ? '持倉：已暫停 · 目前空倉 · ' + state.paper.trades + ' 筆已平倉'
-    : '持倉：未啟動 — 按上方按鈕開始紙上運作';
+    : '持倉：未啟動 — 按上方按鈕開始模擬交易（假錢）';
   // Equity curve needs enough points to mean anything; flat line otherwise.
   const hist = state.paper.equityHist;
   if (hist.length >= 10) drawSpark($('equitySpark'), hist, pnl >= 0 ? '#2ee6a8' : '#ff5c8a', true);
@@ -408,7 +408,7 @@ async function switchSym(sym) {
   const pos = state.paper.pos;
   if (pos && (state.stale || !state.price || pos.sym !== state.sym)) {
     // Never carry a position into another symbol at a stale/absent price.
-    log('無法切換', '持有 ' + pos.sym + ' 紙上部位且行情逾時或未載入，先等數據恢復再切換到 ' + sym, 'down');
+    log('無法切換', '持有 ' + pos.sym + ' 模擬部位（假錢）且行情逾時或未載入，先等數據恢復再切換到 ' + sym, 'down');
     return;
   }
   if (pos) {
@@ -425,7 +425,7 @@ async function switchSym(sym) {
   evaluate('switch');
 }
 function setStale(stale, errMsg) {
-  if (stale && !state.stale && state.running) log('停止評估', '行情超過 15 秒未更新，暫停紙上交易直到數據恢復', 'down');
+  if (stale && !state.stale && state.running) log('停止評估', '行情超過 15 秒未更新，暫停模擬交易（假錢）直到數據恢復', 'down');
   state.stale = stale;
   const c = $('connState');
   if (stale) {
@@ -443,7 +443,7 @@ function updateChartTime() {
 }
 function setCandleStale(stale) {
   if (stale && !state.candleStale && state.running)
-    log('停止評估', 'K 線超過 70 秒未更新，暫停紙上交易直到 K 線恢復', 'down');
+    log('停止評估', 'K 線超過 70 秒未更新，暫停模擬交易（假錢）直到 K 線恢復', 'down');
   state.candleStale = stale;
   const m = $('chartMsg');
   if (stale && state.candles.length) {
@@ -488,11 +488,11 @@ $('runBtn').addEventListener('click', () => {
   state.running = !state.running;
   if (state.running) state.startedOnce = true;
   const b = $('runBtn');
-  b.textContent = state.running ? '⏸ 暫停運作' : '▶ 啟動紙上運作';
+  b.textContent = state.running ? '⏸ 暫停運作' : '▶ 啟動模擬交易（假錢）';
   b.classList.toggle('running', state.running);
   log(state.running ? '啟動' : '暫停', state.running
-    ? 'Miru 規則引擎開始紙上運作（本機規則，不是 AI 模型）：以已收盤 K 線評估 EMA7/25 + RSI，部位 20%，不實盤'
-    : '已暫停評估，現有紙上部位保留不動');
+    ? 'Miru 規則引擎開始模擬交易（假錢）（本機規則，不是 AI 模型）：以已收盤 K 線評估 EMA7/25 + RSI，部位 20%，不實盤'
+    : '已暫停評估，現有模擬部位（假錢）保留不動');
   if (state.running) evaluate('start'); else renderPaper();
 });
 let resetArmed = null;
@@ -508,7 +508,7 @@ $('resetBtn').addEventListener('click', () => {
   b.textContent = '重置'; b.classList.remove('armed');
   state.paper = E.createPaper(10000);
   state.startedOnce = state.running;
-  log('重置', '紙上資金回到 10,000 USDT，部位與已實現清空');
+  log('重置', '模擬資金（假錢）回到 10,000 USDT，部位與已實現清空');
   renderPaper();
 });
 $('waveToggle').addEventListener('click', () => {
@@ -578,7 +578,7 @@ setInterval(() => {
   await refresh(true);
   await loadBand(); renderBand(); renderHead();
   evaluate('boot');
-  log('就緒', '工作站載入完成，行情來自 OKX 公開數據；按「啟動紙上運作」開始');
+  log('就緒', '工作站載入完成，行情來自 OKX 公開數據；按「啟動模擬交易（假錢）」開始');
   if (new URLSearchParams(location.search).get('run') === '1') $('runBtn').click();
   if (state.waveOn) drawWave(); else { $('waveToggle').textContent = '波動圖：關'; $('waveToggle').setAttribute('aria-pressed', 'false'); drawWave(); }
   setInterval(async () => {

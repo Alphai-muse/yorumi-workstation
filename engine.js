@@ -1,5 +1,5 @@
 // Yorumi workstation rule engine: pure logic, no DOM, no network.
-// Local EMA/RSI rules — not a real AI model. Paper trading only.
+// Local EMA/RSI rules — not a real AI model. Simulated trading with fake money only.
 (function (root) {
   'use strict';
   function ema(values, period) {
@@ -41,16 +41,16 @@
   }
   // Stance from latest values. Returns dir: 1 long bias, -1 short bias, 0 flat.
   function stance(closes) {
-    if (closes.length < 30) return { dir: 0, label: '觀望', reason: 'K 線不足 30 根，先不判斷' };
+    if (closes.length < 30) return { dir: 0, label: '先不要動', reason: 'K 線不足 30 根，先不判斷' };
     const fast = ema(closes, 7), slow = ema(closes, 25);
     const f = fast[fast.length - 1], s = slow[slow.length - 1];
     const r = rsi(closes, 14);
     const gapPct = ((f - s) / s) * 100;
-    if (Math.abs(gapPct) < 0.02) return { dir: 0, label: '觀望', reason: 'EMA7 與 EMA25 貼近（差距 ' + gapPct.toFixed(3) + '%），方向不明', rsi: r, gapPct };
-    if (f > s && r !== null && r > 72) return { dir: 0, label: '觀望', reason: '趨勢偏多但 RSI ' + r.toFixed(1) + ' 過熱，不追多', rsi: r, gapPct };
-    if (f < s && r !== null && r < 28) return { dir: 0, label: '觀望', reason: '趨勢偏空但 RSI ' + r.toFixed(1) + ' 過冷，不追空', rsi: r, gapPct };
-    if (f > s) return { dir: 1, label: '做多', reason: 'EMA7 在 EMA25 上方（+' + gapPct.toFixed(3) + '%），RSI ' + (r === null ? '—' : r.toFixed(1)), rsi: r, gapPct };
-    return { dir: -1, label: '做空', reason: 'EMA7 在 EMA25 下方（' + gapPct.toFixed(3) + '%），RSI ' + (r === null ? '—' : r.toFixed(1)), rsi: r, gapPct };
+    if (Math.abs(gapPct) < 0.02) return { dir: 0, label: '先不要動', reason: '短期平均價（EMA7）和長期平均價（EMA25）貼在一起（差距 ' + gapPct.toFixed(3) + '%），看不出方向', rsi: r, gapPct };
+    if (f > s && r !== null && r > 72) return { dir: 0, label: '先不要動', reason: '趨勢偏向買，但 RSI（漲跌溫度計）' + r.toFixed(1) + ' 太熱，先不要追買', rsi: r, gapPct };
+    if (f < s && r !== null && r < 28) return { dir: 0, label: '先不要動', reason: '趨勢偏向賣，但 RSI（漲跌溫度計）' + r.toFixed(1) + ' 太冷，先不要追賣', rsi: r, gapPct };
+    if (f > s) return { dir: 1, label: '偏向買', reason: '短期平均價（EMA7）在長期平均價（EMA25）上方（+' + gapPct.toFixed(3) + '%），RSI ' + (r === null ? '—' : r.toFixed(1)), rsi: r, gapPct };
+    return { dir: -1, label: '偏向賣', reason: '短期平均價（EMA7）在長期平均價（EMA25）下方（' + gapPct.toFixed(3) + '%），RSI ' + (r === null ? '—' : r.toFixed(1)), rsi: r, gapPct };
   }
 
   var FEE = 0.0005; // 0.05% per side, estimated
