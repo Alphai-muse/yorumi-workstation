@@ -55,7 +55,19 @@
 
   var FEE = 0.0005; // 0.05% per side, estimated
   function createPaper(initial) {
-    return { initial: initial, cash: initial, pos: null, realized: 0, fees: 0, trades: 0, equityHist: [initial] };
+    return { initial: initial, cash: initial, pos: null, realized: 0, fees: 0, trades: 0,
+      equityHist: [initial], records: [], bench: null, resets: [],
+      peakEq: initial, maxDdPct: 0 };
+  }
+  // Track peak equity / max drawdown continuously: equityHist is capped
+  // for the sparkline, so drawdown must not be recomputed from it alone.
+  function noteEquity(paper, eq) {
+    if (!isFinite(eq)) return;
+    if (eq > paper.peakEq) paper.peakEq = eq;
+    if (paper.peakEq > 0) {
+      const dd = (paper.peakEq - eq) / paper.peakEq * 100;
+      if (dd > paper.maxDdPct) paper.maxDdPct = dd;
+    }
   }
   function equity(paper, price) {
     if (!paper.pos || !price) return paper.cash;
@@ -79,7 +91,7 @@
     paper.pos = { dir: dir, sym: sym || null, entry: price, qty: notional / price, notional: notional, feeIn: fee };
     return paper.pos;
   }
-  function close(paper, price) {
+  function close(paper, price, t) {
     if (!paper.pos || !price) return null;
     const p = paper.pos;
     const gross = p.qty * (price - p.entry) * p.dir;
@@ -92,9 +104,79 @@
     paper.realized += gross;
     paper.trades++;
     paper.pos = null;
-    return { gross: gross, fee: fee + p.feeIn, net: net - p.feeIn };
+    const rec = { t: t || Date.now(), sym: p.sym, dir: p.dir, entry: p.entry, exit: price,
+      qty: p.qty, notional: p.notional, gross: gross, fee: fee + p.feeIn, net: net - p.feeIn };
+    paper.records.push(rec);
+    if (paper.records.length > 500) paper.records.splice(0, paper.records.length - 500);
+    noteEquity(paper, paper.cash);
+    return { gross: gross, fee: rec.fee, net: rec.net, record: rec };
   }
-  var api = { ema: ema, sma: sma, rsi: rsi, crosses: crosses, stance: stance, createPaper: createPaper, equity: equityNow, unrealized: unrealized, open: open, close: close, FEE: FEE };
+  // Honest summary: trade count, win rate, max drawdown, and a buy-and-hold
+  // benchmark anchored when simulation first started (same symbol only;
+  // caller passes price=null when the viewed symbol differs from bench.sym).
+  function stats(paper, price) {
+    const wins = paper.records.filter(function (r) { return r.net > 0; }).length;
+    const eq = equityNow(paper, price);
+    return { trades: paper.trades, wins: wins,
+      winRate: paper.records.length ? wins / paper.records.length * 100 : null,
+      maxDdPct: paper.maxDdPct, equity: eq,
+      returnPct: (eq / paper.initial - 1) * 100,
+      benchPct: paper.bench && price ? (price / paper.bench.price - 1) * 100 : null,
+      benchEquity: paper.bench && price ? paper.initial * price / paper.bench.price : null };
+  }
+  function csvCell(v) {
+    let s = v == null ? '' : String(v);
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function tradesCsv(paper) {
+    const rows = paper.records.map(function (r) {
+      return [new Date(r.t).toISOString(), r.sym, r.dir > 0 ? 'buy' : 'sell',
+        r.entry, r.exit, r.qty, r.notional, r.gross, r.fee, r.net].map(csvCell).join(',');
+    });
+    return ['closed_at,symbol,direction,entry_price,exit_price,qty,notional_usdt,gross_pnl_usdt,fee_usdt,net_pnl_usdt']
+      .concat(rows).join('\n') + '\n';
+  }
+  // Reset keeps a trace: count + pre-reset equity/trades survive the wipe,
+  // so a losing history cannot be silently erased.
+  function resetPaper(paper, t, equityBefore) {
+    const next = createPaper(paper.initial);
+    next.resets = (paper.resets || []).concat([{ t: t || Date.now(),
+      equityBefore: equityBefore, trades: paper.trades, realized: paper.realized }]).slice(-20);
+    return next;
+  }
+  // Persistence snapshot/restore. Stored JSON is untrusted: re-validate.
+  function snapshot(paper) {
+    return { v: 1, initial: paper.initial, cash: paper.cash, pos: paper.pos,
+      realized: paper.realized, fees: paper.fees, trades: paper.trades,
+      equityHist: paper.equityHist.slice(-240), records: paper.records.slice(-500),
+      bench: paper.bench, resets: paper.resets, peakEq: paper.peakEq, maxDdPct: paper.maxDdPct };
+  }
+  function restore(d) {
+    if (!d || d.v !== 1 || !isFinite(d.cash) || !(d.initial > 0)) return null;
+    const p = createPaper(d.initial);
+    const fin = function (v, fb) { return isFinite(v) ? v : fb; };
+    p.cash = d.cash; p.realized = fin(d.realized, 0); p.fees = fin(d.fees, 0);
+    p.trades = Math.max(0, Math.floor(fin(d.trades, 0)));
+    p.peakEq = fin(d.peakEq, d.initial); p.maxDdPct = Math.max(0, fin(d.maxDdPct, 0));
+    if (d.pos && (d.pos.dir === 1 || d.pos.dir === -1) && d.pos.entry > 0 && d.pos.qty > 0
+      && typeof d.pos.sym === 'string' && d.pos.sym)
+      p.pos = { dir: d.pos.dir, sym: d.pos.sym, entry: d.pos.entry, qty: d.pos.qty,
+        notional: fin(d.pos.notional, d.pos.qty * d.pos.entry), feeIn: fin(d.pos.feeIn, 0) };
+    p.equityHist = (Array.isArray(d.equityHist) ? d.equityHist.filter(isFinite) : []).slice(-240);
+    if (!p.equityHist.length) p.equityHist = [d.initial];
+    p.records = (Array.isArray(d.records) ? d.records : []).filter(function (r) {
+      return r && isFinite(r.t) && typeof r.sym === 'string' && isFinite(r.net);
+    }).slice(-500);
+    if (d.bench && d.bench.price > 0 && typeof d.bench.sym === 'string')
+      p.bench = { sym: d.bench.sym, price: d.bench.price, t: fin(d.bench.t, 0) };
+    p.resets = (Array.isArray(d.resets) ? d.resets : []).filter(function (r) {
+      return r && isFinite(r.t) && isFinite(r.equityBefore);
+    }).slice(-20);
+    return p;
+  }
+  var api = { ema: ema, sma: sma, rsi: rsi, crosses: crosses, stance: stance, createPaper: createPaper, equity: equityNow, unrealized: unrealized, open: open, close: close, FEE: FEE,
+    noteEquity: noteEquity, stats: stats, tradesCsv: tradesCsv, resetPaper: resetPaper, snapshot: snapshot, restore: restore };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.WSEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

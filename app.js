@@ -16,6 +16,16 @@ const state = {
   waveOn: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 const $ = (id) => document.getElementById(id);
+/* Paper record persistence (item 5): trades, benchmark anchor and reset
+   trace live in this browser only; reload restores them, reset keeps trace. */
+const PAPER_KEY = 'yorumi-ws-paper-v1';
+function savePaper() {
+  try { localStorage.setItem(PAPER_KEY, JSON.stringify(E.snapshot(state.paper))); } catch (e) { /* private mode */ }
+}
+try {
+  const restored = E.restore(JSON.parse(localStorage.getItem(PAPER_KEY) || 'null'));
+  if (restored) { state.paper = restored; state.startedOnce = restored.trades > 0 || !!restored.pos || restored.records.length > 0; }
+} catch (e) { /* corrupted storage: start fresh honestly */ }
 const fmt = (n, d) => {
   if (n === null || n === undefined || !isFinite(n)) return '—';
   const dec = d ?? (Math.abs(n) >= 100 ? 2 : 4);
@@ -106,10 +116,12 @@ function evaluate(source) {
   if (pos && pos.sym !== state.sym) return;
   if (pos && st.dir !== pos.dir) {
     const r = E.close(state.paper, state.price);
+    savePaper();
     log('平倉', pos.sym + ' @ ' + fmt(state.price) + '，本筆淨盈虧 <b class="' + cls(r.net) + '">' + signed(r.net, 2) + ' USDT</b>（含估算手續費 ' + fmt(r.fee, 2) + '）— ' + st.reason, cls(r.net));
   }
   if (!state.paper.pos && st.dir !== 0) {
     const p = E.open(state.paper, st.dir, state.price, 0.2, state.sym);
+    savePaper();
     log(st.dir > 0 ? '模擬買入（假錢）' : '模擬賣出（假錢）', state.sym + ' @ ' + fmt(state.price) + '，名義部位 ' + fmt(p.notional, 0) + ' USDT — ' + st.reason, st.dir > 0 ? 'up' : 'down');
   } else if (!state.paper.pos && st.dir === 0 && source === 'tick' && state.logCount % 6 === 0) {
     log('先不要動', st.reason);
@@ -145,6 +157,20 @@ function renderPaper() {
     : state.running ? '持倉：空倉，等待訊號 · ' + state.paper.trades + ' 筆已平倉'
     : state.startedOnce ? '持倉：已暫停 · 目前空倉 · ' + state.paper.trades + ' 筆已平倉'
     : '持倉：未啟動 — 按上方按鈕開始模擬交易（假錢）';
+  const benchPrice = state.paper.bench && state.paper.bench.sym === state.sym ? state.price : null;
+  const st5 = E.stats(state.paper, benchPrice ?? posPrice);
+  const lastReset = state.paper.resets[state.paper.resets.length - 1];
+  $('paperStats').innerHTML =
+    '已平倉 <b>' + st5.trades + ' 筆</b> · 勝率 <b>' + (st5.winRate == null ? '—（尚無平倉）' : fmt(st5.winRate, 1) + '%') + '</b>' +
+    ' · 最大回撤 <b>' + fmt(st5.maxDdPct, 2) + '%</b><br>' +
+    (state.paper.bench
+      ? '買入持有基準（' + state.paper.bench.sym + '，自啟動價 ' + fmt(state.paper.bench.price) + '）：' +
+        (st5.benchPct == null ? '切回 ' + state.paper.bench.sym + ' 才計算' :
+          '<b class="' + cls(st5.benchPct) + '">' + signed(st5.benchPct, 2) + '%</b>（全倉持有約 ' + fmt(st5.benchEquity, 0) + ' USDT）')
+      : '買入持有基準：啟動模擬後以當下價格為起點計算') +
+    '<br>紀錄保存在這台裝置的瀏覽器，重新整理不會消失' +
+    (lastReset ? ' · 已重置 ' + state.paper.resets.length + ' 次（上次 ' + dateTimeTW(new Date(lastReset.t)) +
+      '，重置前淨值 ' + fmt(lastReset.equityBefore, 0) + ' USDT、' + lastReset.trades + ' 筆平倉，紀錄保留不刪）' : ' · 尚未重置');
   // Equity curve needs enough points to mean anything; flat line otherwise.
   const hist = state.paper.equityHist;
   if (hist.length >= 10) drawSpark($('equitySpark'), hist, pnl >= 0 ? '#2ee6a8' : '#ff5c8a', true);
@@ -413,6 +439,7 @@ async function switchSym(sym) {
   }
   if (pos) {
     const r = E.close(state.paper, state.price);
+    savePaper();
     log('平倉', '切換標的前平倉 ' + pos.sym + '，淨盈虧 ' + signed(r.net, 2) + ' USDT', cls(r.net));
   }
   state.sym = sym;
@@ -491,7 +518,10 @@ async function refresh(full) {
 /* ---------- controls ---------- */
 $('runBtn').addEventListener('click', () => {
   state.running = !state.running;
-  if (state.running) state.startedOnce = true;
+  if (state.running) {
+    state.startedOnce = true;
+    if (!state.paper.bench && state.price) { state.paper.bench = { sym: state.sym, price: state.price, t: Date.now() }; savePaper(); }
+  }
   const b = $('runBtn');
   b.textContent = state.running ? '⏸ 暫停運作' : '▶ 啟動模擬交易（假錢）';
   b.classList.toggle('running', state.running);
@@ -511,10 +541,24 @@ $('resetBtn').addEventListener('click', () => {
   }
   clearTimeout(resetArmed); resetArmed = null;
   b.textContent = '重置'; b.classList.remove('armed');
-  state.paper = E.createPaper(10000);
+  const posR = state.paper.pos;
+  const eqBefore = E.equity(state.paper, posR && posR.sym === state.sym ? state.price : null);
+  state.paper = E.resetPaper(state.paper, Date.now(), eqBefore);
   state.startedOnce = state.running;
-  log('重置', '模擬資金（假錢）回到 10,000 USDT，部位與已實現清空');
+  if (state.running && state.price) state.paper.bench = { sym: state.sym, price: state.price, t: Date.now() };
+  savePaper();
+  log('重置', '模擬資金（假錢）回到 10,000 USDT；重置前淨值 ' + fmt(eqBefore, 0) + ' USDT 已留痕（共重置 ' + state.paper.resets.length + ' 次），不會被刪掉');
   renderPaper();
+});
+$('csvBtn').addEventListener('click', () => {
+  if (!state.paper.records.length) { log('匯出', '尚無已平倉交易可匯出 — 先啟動模擬交易（假錢）'); return; }
+  const blob = new Blob([E.tradesCsv(state.paper)], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'yorumi-workstation-trades.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  log('匯出', '已匯出 ' + state.paper.records.length + ' 筆逐筆交易 CSV');
 });
 $('waveToggle').addEventListener('click', () => {
   state.waveOn = !state.waveOn;
@@ -591,8 +635,11 @@ setInterval(() => {
     await refresh(false);
     if (state.lastOkAt && Date.now() - state.lastOkAt > STALE_MS) { setStale(true); renderHead(); drawChart(); }
     if (state.running && !state.stale) {
-      state.paper.equityHist.push(E.equity(state.paper, state.price));
+      const eqTick = E.equity(state.paper, state.price);
+      state.paper.equityHist.push(eqTick);
       if (state.paper.equityHist.length > 240) state.paper.equityHist.shift();
+      E.noteEquity(state.paper, eqTick);
+      savePaper();
       evaluate('tick');
     }
   }, 5000);
